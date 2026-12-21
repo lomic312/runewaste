@@ -1,5 +1,5 @@
 /*
- * RUNEWASTE v2.1.0 - fantasy survival roguelike in the spirit of Cataclysm: DDA
+ * RUNEWASTE v2.1.1 - fantasy survival roguelike in the spirit of Cataclysm: DDA
  * C99 + x86-64 inline assembly (with portable fallbacks).
  * ASCII map and art; Russian UTF-8 interface. No external libraries.
  *
@@ -13,6 +13,8 @@
  * configurable side-panel hints and a larger life-event content pack.
  * v2.1.0: clean racial portraits, a paginated family tree in the Esc menu,
  * random parental/family fates and caregiving, and restricted infant years.
+ * v2.1.1: born at home instead of the world map; town gates open at any age;
+ * the world map stays closed until age 3.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -32,7 +34,7 @@
 
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 
-#define GAME_VERSION "2.1.0"
+#define GAME_VERSION "2.1.1"
 
 #define TICKS_PER_HOUR 60
 #define CHILDHOOD_AGE 16
@@ -345,7 +347,7 @@ typedef struct {
      * by future life events. The playable part is half of that total. */
     int life_total, life_mod, next_milestone;
 } Pl;
-enum { LK_OW, LK_TOWN, LK_DUNG, LK_WILD };
+enum { LK_OW, LK_TOWN, LK_DUNG, LK_WILD, LK_HOME };
 
 static Map ow, loc; static Map *cur = &ow;
 static signed char sg[MH][MW];
@@ -761,6 +763,24 @@ static void gen_world(void) {
     }
 }
 
+/* The hero is born indoors, not on the world map. A symbolic family home:
+ * two rooms, an inner doorway, and a threshold on the south wall that
+ * leads out to the gates of the starting town. */
+static void gen_home(void) {
+    Map *m = &loc;
+    const int w = 16, h = 11;
+    fast_fill(m, 0, sizeof *m); m->w = w; m->h = h; clear_ents();
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+        m->t[y][x] = (y == 0 || y == h - 1 || x == 0 || x == w - 1) ? T_WALL : T_FLOOR;
+    for (int y = 1; y <= 5; y++) m->t[y][6] = T_WALL; /* parents' room */
+    m->t[3][6] = T_DOOR;                               /* inner doorway */
+    m->t[h - 1][10] = T_DOOR;                          /* threshold to the town */
+    /* The baby knows every corner of the home; show it all at once. */
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) m->seen[y][x] = 1;
+    P.x = 10; P.y = 6;
+    cur = &loc; lk = LK_HOME;
+}
+
 /* ---- local maps ---- */
 static void carve(Map *m, int x0, int y0, int w, int h) {
     for (int y = y0; y < y0 + h; y++) for (int x = x0; x < x0 + w; x++) m->t[y][x] = T_FLOOR;
@@ -1003,7 +1023,8 @@ static void start_wild(int ambush) {
 
 static void enter_site(int si) {
     if (si < 0 || si >= nsite) return;
-    if (infant_block("входить в локации")) return;
+    /* Towns are safe enough for any age; dungeons and lairs are not. */
+    if (sites[si].type != S_TOWN && infant_block("входить в подземелья")) return;
     ox = P.x; oy = P.y; cur = &loc; csite = si; cdepth = 1; sites[si].known = 1;
     if (sites[si].type == S_TOWN) { lk = LK_TOWN; gen_town(si); msg("Вы проходите через ворота: %s.", sites[si].name); }
     else { lk = LK_DUNG; gen_dungeon(si, 1, 0); msg("Вы спускаетесь: %s...", sites[si].name); }
@@ -1011,6 +1032,12 @@ static void enter_site(int si) {
 static void leave_local(void) {
     cur = &ow; lk = LK_OW; P.x = ox; P.y = oy; clear_ents();
     msg("Вы возвращаетесь в открытые земли.");
+}
+static void exit_home(void) {
+    cur = &ow; lk = LK_OW;
+    P.x = sites[0].x; P.y = sites[0].y;
+    msg("Вы на пороге: перед вами ворота города %s.", sites[0].name);
+    msg("Нажмите r, чтобы войти. По карте пока не ходим — сначала город.");
 }
 
 /* ================= FOV ================= */
@@ -1713,7 +1740,7 @@ static void drink(void) {
 }
 static void forage(void) {
     if (infant_block("искать ресурсы")) return;
-    if (lk == LK_TOWN || lk == LK_DUNG) { msg("Здесь нечего собирать."); return; }
+    if (lk == LK_TOWN || lk == LK_DUNG || lk == LK_HOME) { msg("Здесь нечего собирать."); return; }
     if (danger_near()) { msg("Не с врагами рядом!"); return; }
     int t = ow.t[owy()][owx()], was = lk;
     msg("Вы обыскиваете местность...");
@@ -2124,6 +2151,7 @@ void draw(void) {
     if (lk == LK_OW) snprintf(pl[n++], 256, "%s (%d,%d)", TI[ow.t[P.y][P.x]].name, P.x, P.y);
     else if (lk == LK_DUNG) snprintf(pl[n++], 256, "%s Э%d", sites[csite].name, cdepth);
     else if (lk == LK_TOWN) snprintf(pl[n++], 256, "Город: %s", sites[csite].name);
+    else if (lk == LK_HOME) snprintf(pl[n++], 256, "Родной дом");
     else snprintf(pl[n++], 256, "Пустошь: %s", TI[ow.t[oy][ox]].name);
     if (quest && lair_i >= 0 && n < map_h) {
         int dx = sites[lair_i].x - owx(), dy = sites[lair_i].y - owy();
@@ -2193,9 +2221,18 @@ static void mv(int dx, int dy) {
     int infant = early_child();
     if (!infant && P.dis[D_MOON] && pct(20)) { dx = range(-1, 1); dy = range(-1, 1); msg("Вы спотыкаетесь."); }
     if (infant && dx && dy) { msg("Пока вы ползёте, двигайтесь только прямо."); return; }
+    /* A newborn does not wander the world map: from the doorstep the only
+     * way forward is through the town gates. */
+    if (infant && lk == LK_OW) {
+        msg("Тебе меньше %d лет: по глобальной карте не ходим. Нажмите r, чтобы войти в город.", INFANT_AGE);
+        return;
+    }
     int nx = P.x + dx, ny = P.y + dy; Map *m = cur;
     if (nx < 0 || ny < 0 || nx >= m->w || ny >= m->h) {
-        if (!infant && (lk == LK_WILD || lk == LK_TOWN)) leave_local(); else msg("Здесь не пройти.");
+        if (lk == LK_WILD || lk == LK_TOWN) {
+            if (infant) { infant_block("покидать город"); return; }
+            leave_local();
+        } else msg("Здесь не пройти.");
         return;
     }
     int i = ent_at(nx, ny);
@@ -2212,6 +2249,7 @@ static void mv(int dx, int dy) {
     }
     if (!infant && t == T_SHRINE) { m->t[ny][nx] = T_GRASS; shrine(); }
     P.x = nx; P.y = ny;
+    if (lk == LK_HOME && t == T_DOOR && ny == m->h - 1) { exit_home(); return; }
     if (infant) msg("Вы ползёте по земле.");
     if (lk == LK_OW) {
         if (!infant && t == T_MOUNT) { P.energy = imax(0, P.energy - 15); }
@@ -2224,10 +2262,17 @@ static void mv(int dx, int dy) {
     }
 }
 static void stairs(int down) {
-    if (infant_block("спускаться или подниматься по лестнице")) return;
+    /* Entering a site from the world map is not a stair, so infants may
+     * walk through town gates; real dungeon stairs stay locked until 3. */
+    if (lk == LK_OW) {
+        if (down) { int s = sg[P.y][P.x]; if (s) enter_site(s - 1); else msg("Здесь некуда войти."); }
+        else msg("Здесь нет лестницы вверх.");
+        return;
+    }
+    if (lk == LK_HOME) { msg("Вы в родном доме. Выход — дверь на юг."); return; }
+    if (infant_block(down ? "спускаться по лестнице" : "подниматься по лестнице")) return;
     if (down) {
-        if (lk == LK_OW) { int s = sg[P.y][P.x]; if (s) enter_site(s - 1); else msg("Здесь некуда войти."); }
-        else if (lk == LK_DUNG && cur->t[P.y][P.x] == T_DOWN) { cdepth++; gen_dungeon(csite, cdepth, 0); msg("Вы спускаетесь на этаж %d.", cdepth); }
+        if (lk == LK_DUNG && cur->t[P.y][P.x] == T_DOWN) { cdepth++; gen_dungeon(csite, cdepth, 0); msg("Вы спускаетесь на этаж %d.", cdepth); }
         else msg("Здесь нет лестницы вниз.");
     } else {
         if (lk == LK_DUNG && cur->t[P.y][P.x] == T_UP) {
@@ -2260,6 +2305,7 @@ static void help_screen(void) {
            "  Еда, вода, отдых и ускорение времени остаются доступны.\n"
            "  Подсказки панели можно отключить в настройках.\n"
            "  Esc -> Семейное древо показывает вашу семью и предков.\n"
+           "  Начало — в родном доме: дверь на юг, потом r войти в город.\n"
            "  В меню: стрелки или w/s - выбор, Enter - подтвердить; 1-5 - пункты паузы.\n\n"
            "  Найдите старейшину и победите босса в логове X.\n"
            "  [любая клавиша / Esc - назад]\n");
@@ -2592,8 +2638,10 @@ int main(int argc, char **argv) {
             else if (k == '\r' || k == '\n') break;
         } }
     gen_world();
-    P.x = sites[0].x; P.y = sites[0].y; cur = &ow; lk = LK_OW; ticks = 0;
-    msg("Вы перед %s. b - помощь, r - войти, 7-9/4-6/1-3 - движение.", sites[0].name);
+    ox = sites[0].x; oy = sites[0].y; ticks = 0;
+    gen_home();
+    msg("Вы в родном доме. Дверь на юг ведёт к воротам города %s.", sites[0].name);
+    msg("Выйди из дома и нажми r, чтобы войти в город. По карте пока не ходим.");
     msg("Найдите старейшину: он знает о зле, терзающем землю.");
     screen_redraw = draw;
     while (!dead && !victory && !g_quit) {
