@@ -36,7 +36,7 @@
 
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 
-#define GAME_VERSION "2.1.2"
+#define GAME_VERSION "2.2.0"
 
 #define TICKS_PER_HOUR 60
 #define CHILDHOOD_AGE 16
@@ -126,7 +126,8 @@ static float fbm(float x, float y, u32 s) {
 typedef struct { char ch; u8 col, pass, opaque; int cost; const char *name; } TInfo;
 enum { T_WATER, T_PLAIN, T_FOREST, T_HILL, T_MOUNT, T_SWAMP, T_DESERT, T_SNOW,
        T_WALL, T_FLOOR, T_DOOR, T_UP, T_DOWN, T_CHEST, T_GRASS, T_TREE, T_ROCK,
-       T_WELL, T_SAND, T_SNOWG, T_BONES, T_SHRINE, T_TREE_PASS, T_COUNT };
+       T_WELL, T_SAND, T_SNOWG, T_BONES, T_SHRINE, T_TREE_PASS,
+       T_BED, T_TABLE, T_SHELF, T_COUNT };
 static const TInfo TI[T_COUNT] = {
     {'~',34,0,0,0,"глубокая вода"}, {'.',32,1,0,10,"равнина"}, {'T',92,1,0,12,"лес"},
     {'n',33,1,0,14,"холмы"}, {'^',97,1,1,25,"горы"}, {'"',36,1,0,14,"болото"},
@@ -135,13 +136,16 @@ static const TInfo TI[T_COUNT] = {
     {'<',97,1,0,1,"лестница вверх"}, {'>',97,1,0,1,"лестница вниз"}, {'$',93,1,0,1,"сундук"},
     {'"',32,1,0,1,"трава"}, {'T',32,0,0,1,"дерево"}, {'o',37,0,0,1,"валун"},
     {'O',96,0,0,1,"колодец"}, {':',93,1,0,1,"песок"}, {',',97,1,0,1,"снег"}, {'%',37,1,0,1,"кости"},
-    {'+',93,1,0,1,"алтарь"}, {'T',32,1,0,1,"дерево"}
+    {'+',93,1,0,1,"алтарь"}, {'T',32,1,0,1,"дерево"},
+    {'=',36,0,0,1,"кровать"}, {'_',37,0,0,1,"стол"}, {'[',33,0,0,1,"полка"}
 };
 
 enum { ST_STR, ST_DEX, ST_CON, ST_INT, ST_WIS, ST_CHA };
 static const char *STN[6] = {"СИЛ","ЛОВ","ТЕЛ","ИНТ","МДР","ХАР"};
 enum { SK_MELEE, SK_ARCH, SK_SURV, SK_MAGIC, SK_MED, SK_STEALTH, SK_SPEECH, SK_CRAFT, NSK };
 static const char *SKN[NSK] = {"Ближний бой","Стрельба","Выживание","Магия","Медицина","Скрытность","Речь","Ремесло"};
+enum { PATH_SCHOOL, PATH_BOOKS, PATH_TRAIN };
+static const char *PATHN[] = {"Школа", "Книги", "Тренировки"};
 
 static const struct { const char *n; int m[6]; int hp, mp; } RACE[] = {
     {"Человек",{ 0, 0, 0, 0, 0, 1}, 0, 0}, {"Эльф",   {-1, 2,-1, 1, 1, 0},-2, 4},
@@ -325,9 +329,9 @@ static const MInfo MI[] = {
     {"вождь огров",'O',95,50,2,8,3,60,99}, {"древний дракон",'D',91,100,2,8,4,200,99},
     {"лич",'L',95,80,2,6,4,200,99}, {"гидра",'H',92,110,2,8,3,200,99}, {"житель",'@',96,10,1,3,0,0,99}
 };
-enum { R_NONE, R_MERCH, R_HEAL, R_INN, R_ELDER, R_KIN, R_VILL, R_SMITH, R_CHILD, R_GUARD };
-static const char NPCCH[] = "?MhIEKvscG";
-static const char *ROLEN[] = {"", "торговец", "лекарь", "трактирщик", "старейшина", "родственник", "житель", "кузнец", "ребёнок", "страж"};
+enum { R_NONE, R_MERCH, R_HEAL, R_INN, R_ELDER, R_KIN, R_VILL, R_SMITH, R_CHILD, R_GUARD, R_MOM, R_DAD };
+static const char NPCCH[] = "?MhIEKvscGmf";
+static const char *ROLEN[] = {"", "торговец", "лекарь", "трактирщик", "старейшина", "родственник", "житель", "кузнец", "ребёнок", "страж", "мать", "отец"};
 
 /* ================= STATE ================= */
 typedef struct { int w, h; u8 t[MH][MW]; u8 seen[MH][MW]; u8 vis[MH][MW]; } Map;
@@ -348,10 +352,13 @@ typedef struct {
      * life_total is the secret number allotted at birth; life_mod is changed
      * by future life events. The playable part is half of that total. */
     int life_total, life_mod, next_milestone;
+    /* Unscaled adult maximums; childhood rescales them to age. */
+    int mhp0, mmp0;
+    int path, apt; /* chosen learning path and aptitude bitmask */
 } Pl;
-enum { LK_OW, LK_TOWN, LK_DUNG, LK_WILD, LK_HOME };
+enum { LK_OW, LK_TOWN, LK_DUNG, LK_WILD, LK_HOUSE };
 
-static Map ow, loc; static Map *cur = &ow;
+static Map ow, loc, hmap; static Map *cur = &ow;
 static signed char sg[MH][MW];
 static Site sites[MAXS]; static int nsite, lair_i = -1, kin_town = -1, kin_idx = -1;
 static Ent E[MAXE];
@@ -359,6 +366,11 @@ enum { UP_PARENTS, UP_RELATIVES, UP_ORPHANAGE };
 static Pl P; static Kin fam[FAM_MAX]; static int nfam; static int pr[NSK];
 static int hero_mother = -1, hero_father = -1, caregiver_idx = -1, upbringing = UP_ORPHANAGE;
 static int ox, oy, lk, csite, cdepth, quest, dead, victory, g_quit, kills, kin_done;
+static int chouse;                    /* current house index while indoors */
+static int hdx[6], hdy[6];            /* town-side coordinates of the six doors */
+static int hdex, hdey;                /* interior exit door of the current house */
+static Ent parkE[MAXE];               /* town entities parked while inside a house */
+static int family_rich, parent_gift;  /* family wealth and the one-time parent gift */
 static int sux, suy, sdx, sdy;
 static long ticks; static char cause[80];
 static int show_hints = 1; /* side-panel control hints; saved in settings */
@@ -376,6 +388,27 @@ static int life_limit(void) {
     return limit < 0 ? 0 : limit;
 }
 static int early_child(void) { return P.age < INFANT_AGE; }
+static void msg(const char *f, ...);
+/* Childhood scales the body: a toddler has a fraction of adult health and
+ * mana, growing steadily to full values at 16. Fixtures that leave mhp0
+ * unset keep their own maximums. */
+static int child_val(int base, int fl) {
+    if (P.age >= CHILDHOOD_AGE || base <= fl) return base;
+    return fl + (base - fl) * P.age / CHILDHOOD_AGE;
+}
+static void rescale_child(void) {
+    if (P.mhp0 > 0) P.mhp = child_val(P.mhp0, 2);
+    if (P.mmp0 > 0) P.mmp = child_val(P.mmp0, 1);
+    if (dead) return;
+    if (P.hp > P.mhp) P.hp = P.mhp;
+    if (P.mp > P.mmp) P.mp = P.mmp;
+}
+/* Inventory slots: a child carries very little; at 16 there is no limit. */
+static int slots_used(void) { return P.ration + P.flask + P.potion + P.bandage + P.arrow + P.wood + P.herb; }
+static int slots_max(void) { return P.age >= CHILDHOOD_AGE ? 9999 : 1 + P.age * 7 / CHILDHOOD_AGE; }
+static int take_ok(int n) { return slots_used() + n <= slots_max(); }
+static void no_room(void) { msg("Несёшь слишком много: в детстве вмещается лишь %d.", slots_max()); }
+static int is_apt(int k) { return (P.apt >> k) & 1; }
 static const char *age_stage(void) {
     if (P.age < INFANT_AGE) return "раннее детство";
     if (P.age < 12) return "детство";
@@ -401,6 +434,7 @@ static void update_age(void) {
     int new_age = (int)(ticks / TICKS_PER_HOUR);
     if (new_age < 0) new_age = 0;
     P.age = new_age;
+    rescale_child();
     while (!dead && P.next_milestone && P.age >= P.next_milestone) {
         if (P.next_milestone == INFANT_AGE) {
             msg("Тебе исполнилось %d. Теперь ты можешь ходить и действовать сам.", INFANT_AGE);
@@ -771,24 +805,6 @@ static void gen_world(void) {
     }
 }
 
-/* The hero is born indoors, not on the world map. A symbolic family home:
- * two rooms, an inner doorway, and a threshold on the south wall that
- * leads out to the gates of the starting town. */
-static void gen_home(void) {
-    Map *m = &loc;
-    const int w = 16, h = 11;
-    fast_fill(m, 0, sizeof *m); m->w = w; m->h = h; clear_ents();
-    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
-        m->t[y][x] = (y == 0 || y == h - 1 || x == 0 || x == w - 1) ? T_WALL : T_FLOOR;
-    for (int y = 1; y <= 5; y++) m->t[y][6] = T_WALL; /* parents' room */
-    m->t[3][6] = T_DOOR;                               /* inner doorway */
-    m->t[h - 1][10] = T_DOOR;                          /* threshold to the town */
-    /* The baby knows every corner of the home; show it all at once. */
-    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) m->seen[y][x] = 1;
-    P.x = 10; P.y = 6;
-    cur = &loc; lk = LK_HOME;
-}
-
 /* ---- local maps ---- */
 static void carve(Map *m, int x0, int y0, int w, int h) {
     for (int y = y0; y < y0 + h; y++) for (int x = x0; x < x0 + w; x++) m->t[y][x] = T_FLOOR;
@@ -942,6 +958,7 @@ static void gen_town(int si) {
         for (int yy = y; yy < y + h; yy++) for (int xx = x; xx < x + w; xx++)
             m->t[yy][xx] = (yy == y || yy == y + h - 1 || xx == x || xx == x + w - 1) ? T_WALL : T_FLOOR;
         m->t[y + h - 1][x + w / 2] = T_DOOR;
+        hdx[i] = x + w / 2; hdy[i] = y + h - 1;
     }
     /* Town trees are scenery with a passable tile. Wild trees remain solid. */
     for (int y = 0; y < m->h; y++) for (int x = 0; x < m->w; x++)
@@ -977,6 +994,77 @@ static void gen_town(int si) {
     }
     for (int i = 0; i < MAXE; i++) if (E[i].alive && E[i].type == M_NPC && !town_reachable(m, P.x, P.y, E[i].x, E[i].y))
         town_carve_path(m, P.x, P.y, E[i].x, E[i].y);
+}
+
+#define FAM_HOUSE 0
+static int house_of(int x, int y) {
+    for (int i = 0; i < 6; i++) if (x == hdx[i] && y == hdy[i]) return i;
+    return -1;
+}
+static void parent_spawn(int role, int kin) {
+    for (int t = 0; t < 400; t++) {
+        int x = rnd(hmap.w), y = rnd(hmap.h);
+        if (hmap.t[y][x] != T_FLOOR || ent_at(x, y) >= 0 || cheb(x, y, P.x, P.y) < 2) continue;
+        int i = spawn(M_NPC, x, y, 0); if (i < 0) return;
+        E[i].role = role; E[i].hostile = 0;
+        snprintf(E[i].name, sizeof E[i].name, "%s", fam[kin].name);
+        return;
+    }
+}
+/* Procedural house interiors: size, partitions and furniture vary, but the
+ * layout is always reachable from the bed to the south door. */
+static void gen_house(int hi) {
+    Map *m = &hmap;
+    for (int attempt = 0; attempt < 30; attempt++) {
+        fast_fill(m, 0, sizeof *m);
+        int w = range(14, 22), h = range(9, 13);
+        m->w = w; m->h = h;
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+            m->t[y][x] = (y == 0 || y == h - 1 || x == 0 || x == w - 1) ? T_WALL : T_FLOOR;
+        if (pct(70)) { /* a partition with a doorway, never on the door column */
+            int px, gap = range(2, h - 3);
+            do px = range(4, w - 5); while (px == w / 2);
+            for (int y = 1; y < h - 1; y++) m->t[y][px] = T_WALL;
+            m->t[gap][px] = T_DOOR;
+        }
+        int doorx = w / 2, want = range(3, 6);
+        for (int i = 0, placed = 0; i < 60 && placed < want; i++) {
+            int x = range(1, w - 2), y = range(1, h - 3);
+            if (x == doorx || m->t[y][x] != T_FLOOR) continue;
+            static const u8 furn[3] = {T_BED, T_TABLE, T_SHELF};
+            m->t[y][x] = furn[rnd(3)]; placed++;
+        }
+        if (pct(55)) {
+            int x = range(1, w - 2), y = range(1, h - 3);
+            if (x != doorx && m->t[y][x] == T_FLOOR) m->t[y][x] = T_CHEST;
+        }
+        m->t[h - 1][doorx] = T_DOOR;
+        P.x = doorx; P.y = h - 3;
+        if (town_reachable(m, P.x, P.y, doorx, h - 2)) break;
+        if (attempt == 29) { /* open-plan fallback */
+            for (int y = 1; y < h - 1; y++) for (int x = 1; x < w - 1; x++)
+                if (m->t[y][x] != T_WALL && m->t[y][x] != T_DOOR) m->t[y][x] = T_FLOOR;
+            m->t[h - 1][doorx] = T_DOOR;
+        }
+    }
+    hdex = hmap.w / 2; hdey = hmap.h - 1;
+    /* The baby knows every corner of the family home; show it all at once. */
+    for (int y = 0; y < hmap.h; y++) for (int x = 0; x < hmap.w; x++) m->seen[y][x] = 1;
+    if (csite == 0 && hi == FAM_HOUSE) {
+        if (hero_mother >= 0 && fam[hero_mother].fate == F_ALIVE) parent_spawn(R_MOM, hero_mother);
+        if (hero_father >= 0 && fam[hero_father].fate == F_ALIVE) parent_spawn(R_DAD, hero_father);
+    }
+    cur = m; lk = LK_HOUSE; chouse = hi;
+}
+static void enter_house(int hi) {
+    memcpy(parkE, E, sizeof E);
+    clear_ents();
+    gen_house(hi);
+}
+static void exit_house(void) {
+    memcpy(E, parkE, sizeof E);
+    cur = &loc; lk = LK_TOWN;
+    P.x = hdx[chouse]; P.y = hdy[chouse] + 1;
 }
 
 static void start_wild(int ambush) {
@@ -1041,12 +1129,6 @@ static void leave_local(void) {
     cur = &ow; lk = LK_OW; P.x = ox; P.y = oy; clear_ents();
     msg("Вы возвращаетесь в открытые земли.");
 }
-static void exit_home(void) {
-    cur = &ow; lk = LK_OW;
-    P.x = sites[0].x; P.y = sites[0].y;
-    msg("Вы на пороге: перед вами ворота города %s.", sites[0].name);
-    msg("Нажмите r, чтобы войти. По карте пока не ходим — сначала город.");
-}
 
 /* ================= FOV ================= */
 static int los(Map *m, int x0, int y0, int x1, int y1) {
@@ -1090,10 +1172,20 @@ static int infant_block(const char *action) {
     return 1;
 }
 static int learning_skill(void) {
-    /* Infants can learn care, survival and speech, not combat or magic. */
-    if (!early_child()) return rnd(NSK);
+    /* Infants can learn care, survival and speech, not combat or magic.
+     * After 3 the chosen path shapes the pool; aptitudes are drawn twice
+     * as often inside it. */
     static const int basic[] = {SK_SURV, SK_MED, SK_SPEECH};
-    return basic[rnd(3)];
+    static const int books[] = {SK_SURV, SK_MED, SK_SPEECH, SK_MAGIC};
+    static const int train[] = {SK_MELEE, SK_ARCH, SK_STEALTH, SK_CRAFT};
+    if (early_child()) return basic[rnd(3)];
+    if (P.path == PATH_SCHOOL) {
+        for (int t = 0; t < 3; t++) { int k = rnd(NSK); if (is_apt(k)) return k; }
+        return rnd(NSK);
+    }
+    const int *pool = P.path == PATH_BOOKS ? books : train;
+    for (int t = 0; t < 3; t++) { int k = pool[rnd(4)]; if (is_apt(k)) return k; }
+    return pool[rnd(4)];
 }
 static void infect(int d) {
     if (P.dis[d] > 0) return;
@@ -1224,8 +1316,12 @@ static void roll_char(void) {
         int d[4], mn = 7, sum = 0; for (int k = 0; k < 4; k++) { d[k] = dice(1, 6); sum += d[k]; if (d[k] < mn) mn = d[k]; }
         P.st[i] = sum - mn + RACE[P.race].m[i];
     }
-    for (int i = 0; i < NSK; i++) P.sk[i] = rnd(3);
-    for (int i = 0; i < 3; i++) P.sk[ORG[P.origin].s[i * 2]] += ORG[P.origin].s[i * 2 + 1];
+    /* No skills at birth — only aptitudes that make some learning faster. */
+    for (int i = 0; i < NSK; i++) P.sk[i] = 0;
+    { int a1 = rnd(NSK), a2; do a2 = rnd(NSK); while (a2 == a1); P.apt = (1 << a1) | (1 << a2); }
+    family_rich = pct(45);
+    P.path = family_rich ? PATH_SCHOOL : (pct(50) ? PATH_BOOKS : PATH_TRAIN);
+    parent_gift = 0;
     P.nab = pct(35) ? 2 : 1; P.ab[0] = rnd(NAB); if (P.nab == 2) { do P.ab[1] = rnd(NAB); while (P.ab[1] == P.ab[0]); }
     int g = range(1, 3), b = imin(3, imax(1, g + rnd(3) - 1));
     for (int i = 0; i < g; i++) { int t; do t = rnd(TR_FRAIL); while (has(t)); P.tr |= 1u << t; }
@@ -1234,10 +1330,13 @@ static void roll_char(void) {
     if (has(TR_CLUMSY)) P.st[ST_DEX] -= 2;
     P.mhp = 14 + md(P.st[ST_CON]) * 2 + RACE[P.race].hp - (has(TR_FRAIL) ? 8 : 0); if (P.mhp < 6) P.mhp = 6;
     P.mmp = 3 + md(P.st[ST_INT]) + RACE[P.race].mp + (has(TR_ARCANE) ? 6 : 0) + P.sk[SK_MAGIC] * 2; if (P.mmp < 2) P.mmp = 2;
+    P.mhp0 = P.mhp; P.mmp0 = P.mmp;
+    P.mhp = child_val(P.mhp0, 2); P.mmp = child_val(P.mmp0, 1);
     for (int i = 0; i < ND; i++) if (pct(has(TR_SICK) ? 30 : 12)) P.dis[i] = 30000;
     P.hp = P.mhp; P.mp = P.mmp; P.food = 800; P.water = 700; P.energy = 900; P.lvl = 1;
-    P.wpn = range(1, 5); P.arm = range(0, 2); P.gold = range(15, 60); P.ration = 3; P.flask = 2;
-    P.potion = pct(40); P.bandage = range(0, 2); P.arrow = P.sk[SK_ARCH] ? rnd(12) : 0;
+    P.wpn = range(1, 5); P.arm = range(0, 2); P.gold = range(15, 60);
+    /* One inventory slot at birth; the rest of life is found or bought. */
+    P.ration = 1; P.flask = P.potion = P.bandage = P.arrow = P.wood = P.herb = 0;
     /* A secret number of years is allotted at birth. The simplified game
      * plays half of it; traits and future events can alter the secret total. */
     P.life_total = range(70, 101) + RACE_LIFE[P.race];
@@ -1287,12 +1386,21 @@ static void sheet_left(int top, int left, int width, int bottom) {
     }
     if (row <= bottom) sheet_center(row, left, width, "\033[90m", "Остаток жизни: ?");
 }
+static void cycle_path(int dir) {
+    int p = P.path;
+    for (int i = 0; i < 3; i++) {
+        p = (p + dir + 3) % 3;
+        if (p == PATH_SCHOOL && !family_rich) continue; /* no money, no school */
+        break;
+    }
+    P.path = p;
+}
 static void sheet_screen(void) {
     int pg = sheet_page, gen = sheet_gen;
     page();
     if (term_cols < 64 || term_rows < 24) {
         /* Compact fallback for small terminals: portrait + text. */
-        printf("\033[1;93m%s\033[0m  %s, %s, возраст %d  [стр. %d/3]\n", P.name, RACE[P.race].n, ORG[P.origin].n, P.age, pg + 1);
+        printf("\033[1;93m%s\033[0m  %s, %s, возраст %d  [стр. %d/4]\n", P.name, RACE[P.race].n, ORG[P.origin].n, P.age, pg + 1);
         for (int i = 0; i < PORTRAIT_ROWS; i++) if (PORTRAIT[P.race][i]) printf("%s%s\033[0m\n", RACE_COL[P.race], PORTRAIT[P.race][i]);
         printf("  %s\n", RACE_D[P.race]);
         printf("  Этап: %s. Остаток жизни: неизвестен.\n", age_stage());
@@ -1309,12 +1417,19 @@ static void sheet_screen(void) {
             printf("\n  Недуги:\n"); int any = 0;
             for (int i = 0; i < ND; i++) if (P.dis[i] > 0) { any = 1; printf("    ! %s - %s%s\n", DIS[i].n, DIS[i].d, P.dis[i] > 20000 ? " (хронический)" : ""); }
             if (!any) printf("    нет\n");
-        } else {
+        } else if (pg == 2) {
             printf("  Семья. Воспитание: %s.\n", upbringing_text());
             for (int i = 0; i < nfam; i++) {
                 printf("    %.40s %.24s (%d): %.48s%s\n", fam[i].rel, fam[i].name, fam[i].age,
                        fate_text(fam[i].fate, 0), i == kin_idx ? "  <-- вы надеетесь найти" : "");
             }
+        } else {
+            printf("  Обучение. Путь: %s%s.\n", PATHN[P.path],
+                   P.path == PATH_SCHOOL && !family_rich ? " (семье не по карману)" : "");
+            printf("  Предрасположенности:");
+            for (int i = 0; i < NSK; i++) if (is_apt(i)) printf(" %s", SKN[i]);
+            printf(".\n");
+            printf("  Семья: %s. Навыков на старте нет.\n", family_rich ? "зажиточная" : "небогатая");
         }
         printf("\n  %s\n", gen ? "[ПРОБЕЛ] дальше   [r] новый герой   [ENTER] начать" : "[ПРОБЕЛ] дальше   [любая другая клавиша] закрыть");
         fflush(stdout);
@@ -1330,7 +1445,7 @@ static void sheet_screen(void) {
     ui_frame();
     char title[64]; snprintf(title, sizeof title, "- %s -", P.name);
     sheet_center(fy + 1, fx + 2, fw - 4, "\033[1;93m", title);
-    char pg_s[24]; snprintf(pg_s, sizeof pg_s, "стр. %d/3", pg + 1);
+    char pg_s[24]; snprintf(pg_s, sizeof pg_s, "стр. %d/4", pg + 1);
     ui_at(fy + 1, fx + fw - 10, 8, "\033[90m", pg_s);
     for (int row = top; row <= bottom; row++) ui_at(row, rx - 2, 1, "\033[90m", "|");
     sheet_left(top, left, lw, bottom);
@@ -1399,7 +1514,7 @@ static void sheet_screen(void) {
         snprintf(b, sizeof b, "Броня: %s (+%d)", ARM[P.arm].n, ARM[P.arm].v + has(TR_THICK)); ui_at(top + 15, rx, rw, "\033[37m", b);
         snprintf(b, sizeof b, "Зол %d Сам %d Па %d Фл %d", P.gold, P.gem, P.ration, P.flask); ui_at(top + 16, rx, rw, "\033[37m", b);
         snprintf(b, sizeof b, "Зе %d Би %d Ст %d Др %d Тр %d", P.potion, P.bandage, P.arrow, P.wood, P.herb); ui_at(top + 17, rx, rw, "\033[37m", b);
-    } else {
+    } else if (pg == 2) {
         ui_at(top, rx, rw, "\033[1;36m", "СЕМЬЯ");
         for (int i = 0; i < nfam && i < 8; i++) {
             kin_sheet_line(b, sizeof b, i, 1);
@@ -1425,6 +1540,27 @@ static void sheet_screen(void) {
         ui_at(top + 15, rx, rw, "\033[90m", "Остаток жизни: неизвестен");
         ui_at(top + 16, rx, rw, "\033[90m", RACE_D[P.race]);
         ui_at(top + 17, rx, rw, "\033[37m", ORG[P.origin].d);
+    } else {
+        ui_at(top, rx, rw, "\033[1;36m", "ОБУЧЕНИЕ");
+        for (int i = 0; i < 3; i++) {
+            int avail = i != PATH_SCHOOL || family_rich;
+            int sel = P.path == i;
+            snprintf(b, sizeof b, "%c %s%s", sel ? '>' : ' ', PATHN[i],
+                     avail ? "" : " — семье не по карману");
+            ui_at(top + 1 + i, rx, rw, !avail ? "\033[90m" : sel ? "\033[93m" : "\033[37m", b);
+        }
+        ui_at(top + 5, rx, rw, "\033[1;36m", "ПРЕДРАСПОЛОЖЕННОСТИ");
+        int row = top + 6;
+        for (int i = 0; i < NSK; i++) if (is_apt(i)) {
+            snprintf(b, sizeof b, "%s — учится быстрее", SKN[i]);
+            ui_at(row++, rx, rw, "\033[96m", b);
+        }
+        ui_at(top + 9, rx, rw, "\033[1;36m", "СЕМЬЯ");
+        snprintf(b, sizeof b, "Достаток: %s.", family_rich ? "зажиточный" : "небогатый");
+        ui_at(top + 10, rx, rw, "\033[37m", b);
+        ui_at(top + 12, rx, rw, "\033[90m", "Навыков на старте нет — только путь и склонности.");
+        if (gen) ui_at(top + 14, rx, rw, "\033[93m", "w/s — выбрать путь учёбы");
+        else ui_at(top + 14, rx, rw, "\033[90m", "Путь задан при создании героя.");
     }
     const char *footer;
     if (gen) footer = term_cols < 80 ? "[ПРОБЕЛ] дальше  [r] новый  [ENTER] начать" : "[ПРОБЕЛ] дальше   [r] новый герой   [ENTER] начать";
@@ -1442,15 +1578,18 @@ static void kill_ent(Ent *e) {
     msg("Вы побеждаете: %s!", e->name);
     P.xp += m->xp + (e->boss ? 30 : 0);
     int g = rnd(m->xp + 2) + (e->boss ? 40 : 0); P.gold += g;
-    if ((e->type == M_WOLF || e->type == M_RAT || e->type == M_SPIDER) && pct(40)) { P.ration++; msg("Вы добываете мясо."); }
-    if (pct(15)) P.arrow += range(2, 6);
-    if (pct(8)) P.potion++;
-    if (e->boss) { P.gem += range(3, 6); P.potion += 2; }
+    if ((e->type == M_WOLF || e->type == M_RAT || e->type == M_SPIDER) && pct(40)) {
+        if (take_ok(1)) { P.ration++; msg("Вы добываете мясо."); } else no_room();
+    }
+    if (pct(15)) { int a = range(2, 6); if (take_ok(a)) P.arrow += a; else no_room(); }
+    if (pct(8)) { if (take_ok(1)) P.potion++; else no_room(); }
+    if (e->boss) { P.gem += range(3, 6); if (take_ok(2)) P.potion += 2; else no_room(); }
     if (e->boss == 1) { sites[csite].cleared = 1; msg("Залы затихают. Это место очищено."); }
     if (e->boss == 2) victory = 1;
     while (P.xp >= P.lvl * 25) {
         P.xp -= P.lvl * 25; P.lvl++; int hg = 3 + imax(0, md(P.st[ST_CON])) + rnd(4);
-        P.mhp += hg; P.hp = imin(P.mhp, P.hp + hg * 2); P.mmp += 1 + rnd(2);
+        P.mhp0 += hg; P.mmp0 += 1 + rnd(2); rescale_child();
+        P.hp = imin(P.mhp, P.hp + hg * 2);
         int s = rnd(6); P.st[s]++; int k = rnd(NSK); if (P.sk[k] < 8) P.sk[k]++;
         msg("УРОВЕНЬ %d! +%s, навык +%s", P.lvl, STN[s], SKN[k]);
     }
@@ -1568,7 +1707,7 @@ static void ow_events(void) {
         /* Life on the road: resources, lessons, fortunes and small changes
          * to the secret lifespan all belong to the same event table. */
         switch (rnd(10)) {
-            case 0: P.ration++; msg("Странствующий путник делится припасами."); break;
+            case 0: if (take_ok(1)) { P.ration++; msg("Странствующий путник делится припасами."); } else no_room(); break;
             case 1: { int k = learning_skill(); if (P.sk[k] < 8) { P.sk[k]++; msg("Опыт дороги улучшает навык: %s.", SKN[k]); } else msg("Вы вспоминаете старый урок."); break; }
             case 2: change_lifespan(2, "добрый знак на дороге"); break;
             case 3: change_lifespan(-2, "тяжёлая дорога"); break;
@@ -1669,7 +1808,8 @@ static void accelerate_years(int years, int learn) {
     int learned = 0;
     for (int y = 0; y < target && !dead; y++) {
         if (learn && P.age < CHILDHOOD_AGE) {
-            int k = learning_skill(), chance = 25 + P.st[ST_INT] * 3 + P.age * 2;
+            int k = learning_skill(), chance = 25 + P.st[ST_INT] * 3 + P.age * 2
+                + (P.path == PATH_SCHOOL ? 15 : 0) + (is_apt(k) ? 20 : 0);
             if (P.sk[k] < 8 && pct(chance)) { P.sk[k]++; learned++; msg("За год учёбы навык «%s» повышен.", SKN[k]); }
         }
         /* Survival is simulated, but monsters do not get free turns while
@@ -1756,7 +1896,7 @@ static void drink(void) {
 }
 static void forage(void) {
     if (infant_block("искать ресурсы")) return;
-    if (lk == LK_TOWN || lk == LK_DUNG || lk == LK_HOME) { msg("Здесь нечего собирать."); return; }
+    if (lk == LK_TOWN || lk == LK_DUNG || lk == LK_HOUSE) { msg("Здесь нечего собирать."); return; }
     if (danger_near()) { msg("Не с врагами рядом!"); return; }
     int t = ow.t[owy()][owx()], was = lk;
     msg("Вы обыскиваете местность...");
@@ -1765,16 +1905,16 @@ static void forage(void) {
     if (pct(ch)) {
         int r = rnd(10);
         if (r < 4) { P.food = imin(FOODMAX, P.food + 120); msg("Вы едите дикие ягоды и коренья."); }
-        else if (r < 7) { P.wood++; msg("Вы собираете хорошую древесину."); }
-        else if (r < 9) { P.herb++; msg("Вы находите целебные травы!"); }
+        else if (r < 7) { if (take_ok(1)) { P.wood++; msg("Вы собираете хорошую древесину."); } else no_room(); }
+        else if (r < 9) { if (take_ok(1)) { P.herb++; msg("Вы находите целебные травы!"); } else no_room(); }
         else { P.water = imin(WATERMAX, P.water + 100); msg("Вы собираете росу и пьете."); }
         prac(SK_SURV);
     } else msg("Вы не находите ничего полезного.");
 }
 static void loot_chest(void) {
     int d = imax(1, cdepth); int g = range(10, 40) * d; P.gold += g; msg("Сундук: %d золота!", g);
-    if (pct(40)) { P.potion++; msg("Целебное зелье!"); }
-    if (pct(30)) { int a = range(4, 10); P.arrow += a; msg("Стрелы: %d.", a); }
+    if (pct(40)) { if (take_ok(1)) { P.potion++; msg("Целебное зелье!"); } else no_room(); }
+    if (pct(30)) { int a = range(4, 10); if (take_ok(a)) { P.arrow += a; msg("Стрелы: %d.", a); } else no_room(); }
     if (pct(25)) { P.gem++; msg("Сверкающий самоцвет!"); }
     if (pct(22)) {
         int w = range(1, NWP - 1), s1 = WP[w].dn * (WP[w].ds + 1), s0 = WP[P.wpn].dn * (WP[P.wpn].ds + 1);
@@ -1867,7 +2007,9 @@ static void use_menu(void) {
     } else if (k == '4') {
         if (infant_block("делать стрелы")) return;
         if (P.wood < 2) { msg("Нужно 2 дерева."); return; }
-        P.wood -= 2; int a = 4 + P.sk[SK_CRAFT] * 2 + rnd(3); P.arrow += a; msg("Вы делаете %d стрел.", a); prac(SK_CRAFT);
+        { int a = 4 + P.sk[SK_CRAFT] * 2 + rnd(3);
+          if (!take_ok(a - 2)) { no_room(); return; }
+          P.wood -= 2; P.arrow += a; msg("Вы делаете %d стрел.", a); prac(SK_CRAFT); }
     } else return;
     action_turn(lk == LK_OW ? 10 : 1);
 }
@@ -1931,6 +2073,9 @@ static void talk_screen(void) {
             printf("  1) Еда и вода (%dз)   2) Короткая передышка (%dз)   3) Слухи   0) Уйти\n", price(8), price(10)); break;
         case R_ELDER:
             printf("  1) Что тревожит землю?   2) Слухи о руинах   3) Совет о жизни   0) Уйти\n"); break;
+        case R_MOM:
+        case R_DAD:
+            printf("  1) Посоветуй   2) Как живёт семья?   3) Угощение   0) Уйти\n"); break;
         case R_SMITH:
             printf("  1) Улучшить снаряжение (%dз)   2) Сделать стрелы: 2 дерева + %dз   0) Уйти\n", price(30), price(5)); break;
         case R_CHILD:
@@ -1947,7 +2092,8 @@ static void talk_show_detail(void) {
     talk_screen(); wait_key(); dialogue_detail[0] = 0;
 }
 static void talk(Ent *e) {
-    if (infant_block("разговаривать")) { screen_redraw = draw; return; }
+    int parent = e->role == R_MOM || e->role == R_DAD;
+    if (!parent && infant_block("разговаривать")) { screen_redraw = draw; return; }
     dialogue_ent = e; dialogue_detail[0] = 0; screen_redraw = talk_screen;
     for (;;) {
         talk_screen(); int k = wait_key();
@@ -1964,6 +2110,8 @@ static void talk(Ent *e) {
                 else snprintf(dialogue_detail, sizeof dialogue_detail, "У вас нет самоцветов для продажи.");
             } else if (cost) {
                 if (P.gold < cost) snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+                else if (!take_ok(k == '4' ? 10 : 1))
+                    snprintf(dialogue_detail, sizeof dialogue_detail, "Несёшь слишком много: в детстве вмещается лишь %d.", slots_max());
                 else {
                     P.gold -= cost;
                     if (k == '1') P.ration++; else if (k == '2') P.flask++;
@@ -2011,6 +2159,24 @@ static void talk(Ent *e) {
                 } else snprintf(dialogue_detail, sizeof dialogue_detail, "\"Жизнь не измеряется только годами. Выбирайте то, что останется после них.\"");
             }
             break;
+        case R_MOM: case R_DAD:
+            if (k == '1') {
+                static const char *adv[] = {
+                    "\"Учись, пока молодой: книги и тренировки сами себя не ждут.\"",
+                    "\"Сердце близких — твоя сила. Спорь с ними реже, а помни чаще.\"",
+                    "\"Ешь вовремя и не лезь, куда не просят. Город мал, а путь длин.\""
+                };
+                snprintf(dialogue_detail, sizeof dialogue_detail, "%s", adv[rnd(3)]);
+            } else if (k == '2') {
+                snprintf(dialogue_detail, sizeof dialogue_detail,
+                         "Семья: %s. Родственников записано: %d. Воспитывали: %s.",
+                         family_rich ? "зажиточная" : "небогатая", nfam, upbringing_text());
+            } else if (k == '3') {
+                if (parent_gift) snprintf(dialogue_detail, sizeof dialogue_detail, "\"Я уже дал тебе всё, что мог.\"");
+                else if (!take_ok(1)) snprintf(dialogue_detail, sizeof dialogue_detail, "Несёшь слишком много: в детстве вмещается лишь %d.", slots_max());
+                else { P.ration++; parent_gift = 1; snprintf(dialogue_detail, sizeof dialogue_detail, "\"Возьми пирог в дорогу. Хорошо учись.\""); }
+            }
+            break;
         case R_SMITH:
             if (k == '1') {
                 int can_weapon = P.wpn < NWP - 1, can_armor = P.arm < NARM - 1;
@@ -2025,6 +2191,7 @@ static void talk(Ent *e) {
             } else if (k == '2') {
                 if (P.wood < 2) snprintf(dialogue_detail, sizeof dialogue_detail, "Нужно два дерева.");
                 else if (P.gold < price(5)) snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+                else if (!take_ok(6 + P.sk[SK_CRAFT] * 2 - 2)) snprintf(dialogue_detail, sizeof dialogue_detail, "Несёшь слишком много: в детстве вмещается лишь %d.", slots_max());
                 else { P.wood -= 2; P.gold -= price(5); P.arrow += 6 + P.sk[SK_CRAFT] * 2; prac(SK_CRAFT); snprintf(dialogue_detail, sizeof dialogue_detail, "Кузнец делает для вас стрелы."); }
             }
             break;
@@ -2037,7 +2204,7 @@ static void talk(Ent *e) {
             } else if (k == '2') {
                 static const char *tips[] = {
                     "\"Деревья в городе не закрывают дорогу. Ищи дверь дома.\"",
-                    "\"Один час игры — это целый год. Не торопись без еды и воды.\"",
+                    "\"Год — это час реального времени. Не торопись без еды и воды.\"",
                     "\"Спроси стража, где ближайшие руины.\"",
                     "\"Точный срок жизни никто не знает. Даже я.\""
                 };
@@ -2084,15 +2251,21 @@ static void talk(Ent *e) {
     }
 }
 static void talk_adj(void) {
-    if (infant_block("разговаривать")) return;
     /* Trees are transparent for conversation. Walls still block it, but a
-     * resident behind a tree or a short garden path can always be reached. */
+     * resident behind a tree or a short garden path can always be reached.
+     * A baby only ever chats with the parents. */
+    int infant = early_child();
     for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++) {
         int x = P.x + dx, y = P.y + dy;
         if (x < 0 || y < 0 || x >= cur->w || y >= cur->h) continue;
         int i = ent_at(x, y);
-        if (i >= 0 && !E[i].hostile && los(cur, P.x, P.y, x, y)) { talk(&E[i]); return; }
+        if (i >= 0 && !E[i].hostile && los(cur, P.x, P.y, x, y)) {
+            int parent = E[i].role == R_MOM || E[i].role == R_DAD;
+            if (infant && !parent) continue;
+            talk(&E[i]); return;
+        }
     }
+    if (infant) { infant_block("разговаривать"); return; }
     msg("Рядом не с кем поговорить.");
 }
 
@@ -2167,7 +2340,10 @@ void draw(void) {
     if (lk == LK_OW) snprintf(pl[n++], 256, "%s (%d,%d)", TI[ow.t[P.y][P.x]].name, P.x, P.y);
     else if (lk == LK_DUNG) snprintf(pl[n++], 256, "%s Э%d", sites[csite].name, cdepth);
     else if (lk == LK_TOWN) snprintf(pl[n++], 256, "Город: %s", sites[csite].name);
-    else if (lk == LK_HOME) snprintf(pl[n++], 256, "Родной дом");
+    else if (lk == LK_HOUSE) {
+        if (csite == 0 && chouse == FAM_HOUSE) snprintf(pl[n++], 256, "Семейный дом");
+        else snprintf(pl[n++], 256, "Дом");
+    }
     else snprintf(pl[n++], 256, "Пустошь: %s", TI[ow.t[oy][ox]].name);
     if (quest && lair_i >= 0 && n < map_h) {
         int dx = sites[lair_i].x - owx(), dy = sites[lair_i].y - owy();
@@ -2227,7 +2403,7 @@ static void shrine(void) {
     switch (rnd(6)) {
         case 0: P.hp = P.mhp; P.mp = P.mmp; msg("Алтарь наполняет вас силой."); break;
         case 1: { int k = learning_skill(); if (P.sk[k] < 8) P.sk[k]++; msg("Алтарь оставляет в вас урок: %s +1.", SKN[k]); break; }
-        case 2: P.gold += 25; P.ration++; msg("Алтарь одаривает путника золотом и припасами."); break;
+        case 2: P.gold += 25; if (take_ok(1)) { P.ration++; msg("Алтарь одаривает путника золотом и припасами."); } else no_room(); break;
         case 3: change_lifespan(4, "алтарь дарит надежду"); break;
         case 4: change_lifespan(-3, "алтарь требует жертвы"); break;
         default: msg("Алтарь молчит. Вы просто стоите в его свете."); break;
@@ -2253,6 +2429,7 @@ static void mv(int dx, int dy) {
     }
     int i = ent_at(nx, ny);
     if (i >= 0) {
+        if (infant && (E[i].role == R_MOM || E[i].role == R_DAD)) { talk(&E[i]); return; }
         if (infant) { infant_block(E[i].hostile ? "сражаться" : "разговаривать"); return; }
         if (E[i].hostile) { player_attack(&E[i]); action_turn(1); }
         else talk(&E[i]);
@@ -2264,8 +2441,17 @@ static void mv(int dx, int dy) {
         infant_block("взаимодействовать с этим объектом"); return;
     }
     if (!infant && t == T_SHRINE) { m->t[ny][nx] = T_GRASS; shrine(); }
+    if (lk == LK_TOWN && t == T_DOOR) {
+        int hi = house_of(nx, ny);
+        if (hi >= 0) {
+            enter_house(hi);
+            if (csite == 0 && hi == FAM_HOUSE) msg("Вы входите в семейный дом.");
+            else msg("Вы входите в дом.");
+            return;
+        }
+    }
+    if (lk == LK_HOUSE && t == T_DOOR && ny == m->h - 1) { exit_house(); msg("Вы выходите на улицу."); return; }
     P.x = nx; P.y = ny;
-    if (lk == LK_HOME && t == T_DOOR && ny == m->h - 1) { exit_home(); return; }
     if (infant) msg("Вы ползёте по земле.");
     if (lk == LK_OW) {
         if (!infant && t == T_MOUNT) { P.energy = imax(0, P.energy - 15); }
@@ -2285,7 +2471,7 @@ static void stairs(int down) {
         else msg("Здесь нет лестницы вверх.");
         return;
     }
-    if (lk == LK_HOME) { msg("Вы в родном доме. Выход — дверь на юг."); return; }
+    if (lk == LK_HOUSE) { msg("Вы в доме. Выход — дверь на юг."); return; }
     if (infant_block(down ? "спускаться по лестнице" : "подниматься по лестнице")) return;
     if (down) {
         if (lk == LK_DUNG && cur->t[P.y][P.x] == T_DOWN) { cdepth++; gen_dungeon(csite, cdepth, 0); msg("Вы спускаетесь на этаж %d.", cdepth); }
@@ -2321,7 +2507,7 @@ static void help_screen(void) {
            "  Еда, вода, отдых и ускорение времени остаются доступны.\n"
            "  Подсказки панели можно отключить в настройках.\n"
            "  Esc -> Семейное древо показывает вашу семью и предков.\n"
-           "  Начало — в родном доме: дверь на юг, потом r войти в город.\n"
+           "  Начало — в семейном доме: дверь на юг выведет на улицу.\n"
            "  В меню: стрелки или w/s - выбор, Enter - подтвердить; 1-5 - пункты паузы.\n\n"
            "  Найдите старейшину и победите босса в логове X.\n"
            "  [любая клавиша / Esc - назад]\n");
@@ -2622,7 +2808,7 @@ static void handle(int k) {
     case 'w': case '<': stairs(0); break;                                  /* up */
     case 'v': case 'i': inventory(); break;
     case 'b': case '?': help(); break;
-    case 'c': { int pg = 0; for (;;) { sheet(pg, 0); int c = wait_key(); if (c == ' ') pg = (pg + 1) % 3; else break; } screen_redraw = draw; } break;
+    case 'c': { int pg = 0; for (;;) { sheet(pg, 0); int c = wait_key(); if (c == ' ') pg = (pg + 1) % 4; else break; } screen_redraw = draw; } break;
     case 27: case 'm': if (!main_menu(1)) g_quit = 1; screen_redraw = draw; break;
     case 'Q': { int answer = prompt("Выйти из игры? (y/д - да, n/н - нет)"); if (answer == 'y' || answer == 'Y') g_quit = 1; } break;
     default: break;
@@ -2650,15 +2836,18 @@ int main(int argc, char **argv) {
         for (;;) {
             sheet(pg, 1); int k = wait_key(); if (g_quit) return 0;
             if (k == 'r' || k == 'R') { roll_char(); pg = 0; }
-            else if (k == ' ') pg = (pg + 1) % 3;
+            else if (k == ' ') pg = (pg + 1) % 4;
+            else if (pg == 3 && (k == KEY_UP || k == 'w' || k == 'W' || k == '8')) cycle_path(-1);
+            else if (pg == 3 && (k == KEY_DOWN || k == 's' || k == 'S' || k == '2')) cycle_path(1);
             else if (k == '\r' || k == '\n') break;
         } }
     gen_world();
     ox = sites[0].x; oy = sites[0].y; ticks = 0;
-    gen_home();
+    csite = 0; cdepth = 1; sites[0].known = 1; lk = LK_TOWN;
+    gen_town(0);
+    enter_house(FAM_HOUSE); /* born in the family home */
     clock_t0 = time(0);
-    msg("Вы в родном доме. Дверь на юг ведёт к воротам города %s.", sites[0].name);
-    msg("Выйди из дома и нажми r, чтобы войти в город. По карте пока не ходим.");
+    msg("Вы в семейном доме города %s. Дверь на юг ведёт на улицу.", sites[0].name);
     msg("Найдите старейшину: он знает о зле, терзающем землю.");
     screen_redraw = draw;
     while (!dead && !victory && !g_quit) {
