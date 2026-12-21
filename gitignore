@@ -1,0 +1,26 @@
+# RUNEWASTE build output
+/runewaste
+/runewaste.exe
+*.o
+*.obj
+*.out
+*.a
+*.so
+*.dylib
+*.dSYM/
+/build/
+/dist/
+
+# Debug and crash output
+*.log
+/core
+/core.[0-9]*
+
+# Editor and OS files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+/.idea/
+/.vscode/
