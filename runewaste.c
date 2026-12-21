@@ -1,5 +1,5 @@
 /*
- * RUNEWASTE v2.1.1 - fantasy survival roguelike in the spirit of Cataclysm: DDA
+ * RUNEWASTE v2.1.2 - fantasy survival roguelike in the spirit of Cataclysm: DDA
  * C99 + x86-64 inline assembly (with portable fallbacks).
  * ASCII map and art; Russian UTF-8 interface. No external libraries.
  *
@@ -15,6 +15,8 @@
  * random parental/family fates and caregiving, and restricted infant years.
  * v2.1.1: born at home instead of the world map; town gates open at any age;
  * the world map stays closed until age 3.
+ * v2.1.2: real-time clock — an hour of real life is a year of the hero;
+ * actions cost no time and monsters answer every action separately.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -34,7 +36,7 @@
 
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 
-#define GAME_VERSION "2.1.1"
+#define GAME_VERSION "2.1.2"
 
 #define TICKS_PER_HOUR 60
 #define CHILDHOOD_AGE 16
@@ -485,11 +487,15 @@ static int read_key_byte(unsigned char *c, int timeout) {
         }
     }
 }
-static int getkey(void) {
+/* timeout < 0 waits forever; a timed wait returns -1 so the main loop can
+ * tick the real-time clock and redraw without a keypress. */
+static int getkey_t(int timeout) {
     if (g_quit) return 0;
     unsigned char c, s;
     if (pending_key >= 0) { int k = pending_key; pending_key = -1; return k; }
-    if (read_key_byte(&c, -1) < 1) { g_quit = 1; return 0; }
+    int r = read_key_byte(&c, timeout);
+    if (r == 0) return -1;
+    if (r < 1) { g_quit = 1; return 0; }
     if (c >= 0xc2 && c <= 0xf4) {
         int bytes = c <= 0xdf ? 2 : c <= 0xef ? 3 : 4; unsigned char next;
         if (read_key_byte(&next, 70) < 1) return KEY_OTHER;
@@ -532,6 +538,8 @@ static int getkey(void) {
         }
     }
 }
+static int getkey(void) { return getkey_t(-1); }
+
 static int wait_key(void) { fflush(stdout); return getkey(); }
 
 /* Count terminal columns, not bytes. The UI uses ASCII and single-width
@@ -646,7 +654,7 @@ static const char *compass(int dx, int dy) {
 
 /* ================= FORWARD DECLS ================= */
 static int advance(int n);
-static int action_advance(int n);
+static void action_turn(int cost);
 static int infant_block(const char *action);
 static const char *upbringing_text(void);
 static void change_lifespan(int delta, const char *reason);
@@ -1610,8 +1618,6 @@ static void tick(void) {
     int hr = 30; if (has(TR_FAST)) hr /= 2;
     if (ticks % hr == 0 && P.hp < P.mhp && P.food > 100 && P.water > 100 && !P.dis[D_ROT]) P.hp++;
     if (ticks % 12 == 0 && P.mp < P.mmp) P.mp++;
-    if (P.berserk > 0) P.berserk--;
-    if (P.ward > 0) P.ward--;
     for (int d = 0; d < ND; d++) if (P.dis[d] > 0) {
         if (d == D_FEVER && ticks % 40 == 0) {
             hurt(1, "болотная лихорадка");
@@ -1620,31 +1626,31 @@ static void tick(void) {
         if (--P.dis[d] == 0) msg("Вы излечились: %s.", DIS[d].n);
     }
 }
+/* Game time flows only here: the wall clock (one real minute is one game
+ * minute) and the T menu. Actions never advance time themselves. */
 static int advance(int n) {
-    for (int i = 0; i < n && !dead && !victory; i++) {
-        tick();
-        if (dead || victory) break;
-        if (lk != LK_OW) mon_all();
-    }
+    for (int i = 0; i < n && !dead && !victory; i++) tick();
     if (!dead && P.energy <= 0) {
         msg("Вы падаете от изнеможения!");
         P.energy = ENMAX / 3; hurt(2, "изнеможение");
     }
-    if (!dead && lk == LK_OW && n >= 10) ow_events();
     return 0;
 }
-static int action_advance(int n) {
-    /* Ordinary actions cannot skip the infant years. T remains the explicit
-     * way to accelerate time and learn. */
-    if (early_child() && n > 1) n = 1;
-    return advance(n);
+/* Every world action answers with a monster turn — or, standing on the
+ * world map, with the road-event roll the old cost>=10 pacing gave. */
+static void action_turn(int cost) {
+    if (dead || victory) return;
+    if (P.berserk > 0) P.berserk--;
+    if (P.ward > 0) P.ward--;
+    if (lk == LK_OW) { if (cost >= 10 && !early_child()) ow_events(); return; }
+    mon_all();
 }
 static void rest(void) {
     if (danger_near()) { msg("Нельзя отдыхать рядом с врагами."); return; }
     /* A short breather, not sleep and not a skipped night. */
     msg("Вы кратко переводите дух...");
     P.energy = imin(ENMAX, P.energy + 120);
-    action_advance(1);
+    action_turn(1);
 }
 static void change_lifespan(int delta, const char *reason) {
     P.life_mod += delta;
@@ -1677,13 +1683,23 @@ static void accelerate_years(int years, int learn) {
     }
     fov();
 }
+/* One real minute is one game minute: an hour of real life is a year of
+ * the hero's life. The T menu is the only way to go faster. */
+static time_t clock_t0;
+static void sync_clock(void) {
+    if (!clock_t0 || dead || victory || g_quit) return;
+    time_t now = time(0);
+    if (now <= clock_t0) return; /* the clock never runs backwards */
+    u64 want = (u64)(now - clock_t0) / 60;
+    if (want > (u64)ticks) advance((int)(want - ticks));
+}
 static int time_sel;
 static void time_screen(void) {
     page();
     printf("\033[1;93mУСКОРЕНИЕ ВРЕМЕНИ\033[0m\n\n");
     printf("  Тебе %d лет. %s.\n", P.age, age_stage());
-    printf("  1 час игры = 1 год жизни. Точный срок жизни неизвестен.\n");
-    printf("  Ускорение не отменяет голод, жажду и болезни.\n");
+    printf("  1 год = 1 час реального времени. Точный срок жизни неизвестен.\n");
+    printf("  Действия время не тратят; ускорение не отменяет голод и болезни.\n");
     if (early_child()) printf("  Вы пока ползёте: доступно только прямое движение и простое обучение.\n");
     printf("\n");
     int young = P.age < CHILDHOOD_AGE;
@@ -1719,7 +1735,7 @@ static void time_menu(void) {
 }
 static void eat(void) {
     if (!P.ration) { msg("У вас нет припасов."); return; }
-    P.ration--; P.food = imin(FOODMAX, P.food + 400); msg("Вы съедаете порцию припасов."); action_advance(lk == LK_OW ? 10 : 1);
+    P.ration--; P.food = imin(FOODMAX, P.food + 400); msg("Вы съедаете порцию припасов."); action_turn(lk == LK_OW ? 10 : 1);
 }
 static int near_tile(int t) {
     for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
@@ -1736,7 +1752,7 @@ static void drink(void) {
         if (swamp && pct(30)) infect(D_FEVER);
     } else if (P.flask) { P.flask--; P.water = imin(WATERMAX, P.water + 400); msg("Вы пьете из фляги."); }
     else { msg("Пить нечего. Найдите воду или колодец."); return; }
-    action_advance(lk == LK_OW ? 10 : 1);
+    action_turn(lk == LK_OW ? 10 : 1);
 }
 static void forage(void) {
     if (infant_block("искать ресурсы")) return;
@@ -1744,7 +1760,7 @@ static void forage(void) {
     if (danger_near()) { msg("Не с врагами рядом!"); return; }
     int t = ow.t[owy()][owx()], was = lk;
     msg("Вы обыскиваете местность...");
-    action_advance(20); if (dead || lk != was) return;
+    action_turn(20); if (dead || lk != was) return;
     int ch = 30 + P.sk[SK_SURV] * 8 + (has(TR_HERB) ? 15 : 0) + ((t == T_FOREST || t == T_SWAMP) ? 15 : 0) - ((t == T_DESERT || t == T_SNOW || t == T_MOUNT) ? 20 : 0);
     if (pct(ch)) {
         int r = rnd(10);
@@ -1780,7 +1796,7 @@ static void ability(void) {
     if (P.mp < AB[a].cost) { msg("Не хватает маны."); return; }
     int mg = md(P.st[ST_INT]) + P.sk[SK_MAGIC];
     Ent *t;
-    if (P.sk[SK_MAGIC] == 0 && pct(10)) { P.mp -= AB[a].cost; msg("Заклинание рассеивается."); action_advance(1); return; }
+    if (P.sk[SK_MAGIC] == 0 && pct(10)) { P.mp -= AB[a].cost; msg("Заклинание рассеивается."); action_turn(1); return; }
     switch (a) {
     case A_FIRE:
         if (!(t = nearest_hostile(7))) { msg("Нет цели в поле зрения."); return; }
@@ -1820,7 +1836,7 @@ static void ability(void) {
         prac(SK_MAGIC); break;
     }
     }
-    action_advance(lk == LK_OW ? 10 : 1);
+    action_turn(lk == LK_OW ? 10 : 1);
 }
 static void fire_arrow(void) {
     if (infant_block("стрелять из лука")) return;
@@ -1832,7 +1848,7 @@ static void fire_arrow(void) {
         int d = dice(1, 6) + P.sk[SK_ARCH] / 2 + md(P.st[ST_DEX]) / 2 + 1; if (d < 1) d = 1;
         msg("Ваша стрела попадает: %s, урон %d.", t->name, d); prac(SK_ARCH); dmg_ent(t, d);
     } else msg("Ваша стрела не попадает: %s.", t->name);
-    action_advance(1);
+    action_turn(1);
 }
 static void use_menu(void) {
     int k = prompt("Использовать: 1) зелье  2) бинт  3) трава  4) стрелы (2 дерева)");
@@ -1853,7 +1869,7 @@ static void use_menu(void) {
         if (P.wood < 2) { msg("Нужно 2 дерева."); return; }
         P.wood -= 2; int a = 4 + P.sk[SK_CRAFT] * 2 + rnd(3); P.arrow += a; msg("Вы делаете %d стрел.", a); prac(SK_CRAFT);
     } else return;
-    action_advance(lk == LK_OW ? 10 : 1);
+    action_turn(lk == LK_OW ? 10 : 1);
 }
 static void inventory_screen(void) {
     page();
@@ -1976,7 +1992,7 @@ static void talk(Ent *e) {
             if (k == '1' && P.gold >= price(8)) { P.gold -= price(8); P.food = FOODMAX; P.water = WATERMAX; }
             else if (k == '1') snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
             else if (k == '2' && P.gold >= price(10)) {
-                P.gold -= price(10); P.energy = imin(ENMAX, P.energy + 350); action_advance(1);
+                P.gold -= price(10); P.energy = imin(ENMAX, P.energy + 350); action_turn(1);
                 snprintf(dialogue_detail, sizeof dialogue_detail, "Вы просто передохнули у очага. Время идёт обычным ходом.");
             } else if (k == '2') snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
             else if (k == '3') rumor();
@@ -2238,7 +2254,7 @@ static void mv(int dx, int dy) {
     int i = ent_at(nx, ny);
     if (i >= 0) {
         if (infant) { infant_block(E[i].hostile ? "сражаться" : "разговаривать"); return; }
-        if (E[i].hostile) { player_attack(&E[i]); action_advance(1); }
+        if (E[i].hostile) { player_attack(&E[i]); action_turn(1); }
         else talk(&E[i]);
         return;
     }
@@ -2255,10 +2271,10 @@ static void mv(int dx, int dy) {
         if (!infant && t == T_MOUNT) { P.energy = imax(0, P.energy - 15); }
         if (!infant && t == T_SWAMP && pct(4 * (1 + has(TR_SICK) * 2))) infect(D_FEVER);
         int s = sg[ny][nx]; if (s) { sites[s - 1].known = 1; if (!infant) msg("Вы дошли: %s. Нажмите r, чтобы войти.", sites[s - 1].name); }
-        action_advance(TI[t].cost);
+        action_turn(TI[t].cost);
     } else {
         if (!infant && t == T_CHEST) { loot_chest(); m->t[ny][nx] = T_FLOOR; }
-        action_advance(1);
+        action_turn(1);
     }
 }
 static void stairs(int down) {
@@ -2299,8 +2315,8 @@ static void help_screen(void) {
            "  T время/учёба | c персонаж | v инвентарь\n"
            "  b помощь | Esc меню | Q выход\n\n"
            "  Старые псевдонимы: . ждать, >/< лестницы, U предметы, i вещи, ? помощь.\n"
-           "  T: один час = один год. До 3 лет можно ползти по четырём\n"
-           "  сторонам света и учиться\n"
+           "  Время: 1 год = 1 час реального времени, T — ускорение.\n"
+           "  До 3 лет можно ползти по четырём сторонам света и учиться\n"
            "  простым навыкам; бой, магия и продвинутые действия запрещены.\n"
            "  Еда, вода, отдых и ускорение времени остаются доступны.\n"
            "  Подсказки панели можно отключить в настройках.\n"
@@ -2590,14 +2606,14 @@ static void handle(int k) {
     case '8': case KEY_UP: mv(0, -1); break;
     case '9': case KEY_PGUP: mv(1, -1); break;
     case '4': case KEY_LEFT: mv(-1, 0); break;
-    case '5': case KEY_KP5: action_advance(lk == LK_OW ? 10 : 1); break; /* wait */
+    case '5': case KEY_KP5: action_turn(lk == LK_OW ? 10 : 1); break; /* wait */
     case '6': case KEY_RIGHT: mv(1, 0); break;
     case '1': case KEY_END: mv(-1, 1); break;
     case '2': case KEY_DOWN: mv(0, 1); break;
     case '3': case KEY_PGDN: mv(1, 1); break;
     /* Everything else is reachable with the left hand. Old punctuation,
      * U and i remain as aliases for players upgrading from the old build. */
-    case 's': case '.': case KEY_DEL: action_advance(lk == LK_OW ? 10 : 1); break; /* wait */
+    case 's': case '.': case KEY_DEL: action_turn(lk == LK_OW ? 10 : 1); break; /* wait */
     case 'z': rest(); break; case 'e': eat(); break; case 'q': drink(); break;
     case 'a': ability(); break; case 'f': fire_arrow(); break; case 'g': forage(); break;
     case 'T': time_menu(); break; /* accelerate childhood time / learn */
@@ -2640,14 +2656,17 @@ int main(int argc, char **argv) {
     gen_world();
     ox = sites[0].x; oy = sites[0].y; ticks = 0;
     gen_home();
+    clock_t0 = time(0);
     msg("Вы в родном доме. Дверь на юг ведёт к воротам города %s.", sites[0].name);
     msg("Выйди из дома и нажми r, чтобы войти в город. По карте пока не ходим.");
     msg("Найдите старейшину: он знает о зле, терзающем землю.");
     screen_redraw = draw;
     while (!dead && !victory && !g_quit) {
+        sync_clock();
         fov(); draw();
-        int k = getkey(); if (g_quit) break;
-        handle(k);
+        int k = getkey_t(1000); /* wake up each second for the clock */
+        if (g_quit) break;
+        if (k >= 0) handle(k);
     }
     fov(); draw(); ending();
     return 0;
