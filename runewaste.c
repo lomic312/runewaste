@@ -1,11 +1,14 @@
 /*
- * RUNEWASTE - fantasy survival roguelike in the spirit of Cataclysm: DDA
+ * RUNEWASTE v1.1.0 - fantasy survival roguelike in the spirit of Cataclysm: DDA
  * C99 + x86-64 inline assembly (with portable fallbacks).
  * ASCII map and art; Russian UTF-8 interface. No external libraries.
  *
  * Build:  gcc -O2 -o runewaste runewaste.c
  * Run:    ./runewaste [seed]        (Linux/macOS; 80x24 recommended)
  *         Esc opens the menu; the viewport follows terminal resizing.
+ *
+ * v1.1.0: movement on the numpad (7/8/9, 4/5/6, 1/2/3), all other actions
+ * under the left hand, and a character sheet with an ASCII race portrait.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -24,6 +27,8 @@
 #include <errno.h>
 
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
+
+#define GAME_VERSION "1.1.0"
 
 #define MW 160
 #define MH 80
@@ -129,6 +134,73 @@ static const struct { const char *n; int m[6]; int hp, mp; } RACE[] = {
     {"Дварф",  { 1,-1, 2, 0, 0,-1}, 4, 0}, {"Полурослик",{-2, 2, 0, 0, 1, 1}, 0, 0},
     {"Полуорк",{ 2, 0, 1,-1, 0,-1}, 3, 0}, {"Тифлинг",{ 0, 0,-1, 2, 0, 1}, 0, 3}
 };
+static const char *RACE_D[] = {
+    "выносливый и разносторонний, умеет говорить с людьми",
+    "ловкий и мудрый, с даром к магии, но хрупкий",
+    "крепкий и терпеливый, мастер ремесла и камня",
+    "малый, проворный и удачливый, любит тихие тропы",
+    "сильный и живучий, с тяжёлой рукой и добрым сердцем",
+    "с рогами и хвостом, кровь его помнит древнюю магию"
+};
+/* ASCII portraits, one per race (index matches RACE). Each drawing is
+ * centered in the character sheet's left column, so trailing spaces are
+ * deliberately omitted. */
+static const char *PORTRAIT[6][8] = {
+    { /* Человек */
+        "      .-----.",
+        "     /       \\",
+        "    |  o   o  |",
+        "    |    ^    |",
+        "     \\  ---  /",
+        "      |     |",
+        "     /|     |\\",
+        "    /__|___|__\\" },
+    { /* Эльф */
+        "      .-----.",
+        "     /  /\\    \\",
+        "    <  o   o  >",
+        "     \\   ^   /",
+        "      \\  --- /",
+        "      |     |",
+        "     /|     |\\",
+        "    /__|___|__\\" },
+    { /* Дварф */
+        "    .-------.",
+        "   /  _____  \\",
+        "  |  o     o  |",
+        "  |     ___   |",
+        "   \\   \\___/  /",
+        "    |  | |  |",
+        "   /|  | |  |\\",
+        "  /__|_|_|__|\\" },
+    { /* Полурослик */
+        "       .---.",
+        "      /  ~~  \\",
+        "     |  o o  |",
+        "     |   ^   |",
+        "      \\  --- /",
+        "      |     |",
+        "     /|     |\\",
+        "    /__|___|__\\" },
+    { /* Полуорк */
+        "    .-------.",
+        "   /  _   _  \\",
+        "  |  o     o  |",
+        "  |   \\___/   |",
+        "   \\  /   \\  /",
+        "    |     |",
+        "   /|     |\\",
+        "  /__|___|__\\" },
+    { /* Тифлинг */
+        "  \\   .---.   /",
+        "   \\ /     \\ /",
+        "   /  o   o  \\",
+        "  |     ^     |",
+        "   \\   ---   /",
+        "    |       |",
+        "   /|       |\\",
+        "  /__|_____|__\\" }
+};
 static const struct { const char *n; int s[6]; const char *d; } ORG[] = {
     {"Батрак",{SK_SURV,2,SK_MELEE,1,SK_CRAFT,1},"работали на ферме, пока не пришла чума"},
     {"Изгнанный дворянин",{SK_SPEECH,2,SK_MELEE,1,SK_ARCH,1},"лишились титула после предательства родных"},
@@ -226,7 +298,8 @@ static void msg(const char *f, ...) {
     vsnprintf(ML[5], sizeof ML[5], f, a); va_end(a);
 }
 
-enum { KEY_UP = 256, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_HOME, KEY_END, KEY_OTHER };
+enum { KEY_UP = 256, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_HOME, KEY_END, KEY_OTHER,
+       KEY_KP5, KEY_PGUP, KEY_PGDN, KEY_INS, KEY_DEL };
 static int term_cols = 80, term_rows = 24, pending_key = -1;
 static volatile sig_atomic_t resize_pending = 1, stop_pending = 0;
 static void (*screen_redraw)(void);
@@ -323,8 +396,17 @@ static int getkey(void) {
             case 'A': return KEY_UP; case 'B': return KEY_DOWN;
             case 'C': return KEY_RIGHT; case 'D': return KEY_LEFT;
             case 'H': return KEY_HOME; case 'F': return KEY_END;
-            case '~': if (arg == 1 || arg == 7) return KEY_HOME; if (arg == 4 || arg == 8) return KEY_END; return KEY_OTHER;
-            default: return KEY_OTHER;
+            case 'E': return KEY_KP5; /* numpad 5 with NumLock off (SS3/CSI) */
+            case 'u': return KEY_KP5; /* SS3 keypad 5 on terminals using p-y codes */
+            case '~':
+                if (arg == 1 || arg == 7) return KEY_HOME;  /* KP7 */
+                if (arg == 4 || arg == 8) return KEY_END;   /* KP1 */
+                if (arg == 5) return KEY_PGUP;              /* KP9 */
+                if (arg == 6) return KEY_PGDN;              /* KP3 */
+                if (arg == 2) return KEY_INS;               /* KP0 */
+                if (arg == 3) return KEY_DEL;               /* KP. */
+                return KEY_OTHER;
+            default: return KEY_OTHER; /* F1-F4 (P/Q/R/S) and the rest */
         }
     }
 }
@@ -440,6 +522,9 @@ static void start_wild(int ambush);
 static void leave_local(void);
 static void talk(Ent *e);
 void draw(void);
+static void ui_frame(void);
+static void bar(char *b, int c, int m, int w);
+static const char *lvl3(int v, int hi, int mid, int lo, const char *a, const char *b, const char *c, const char *d);
 
 /* ================= ENTITIES ================= */
 static int ent_at(int x, int y) {
@@ -754,28 +839,168 @@ static void roll_char(void) {
     gen_family();
 }
 static int sheet_page, sheet_gen;
+static const char *RACE_COL[6] = {"\033[37m", "\033[92m", "\033[33m", "\033[93m", "\033[32m", "\033[95m"};
+
+/* Center text inside a column without padding it over the adjacent column. */
+static void sheet_center(int row, int left, int width, const char *color, const char *s) {
+    int w = text_width(s);
+    if (w <= 0) return;
+    if (w > width) { ui_at(row, left, width, color, s); return; }
+    ui_at(row, left + (width - w) / 2, w, color, s);
+}
+static void sheet_left(int top, int left, int width) {
+    for (int i = 0; i < 8; i++) {
+        const char *line = PORTRAIT[P.race][i];
+        int w = (int)strlen(line);
+        if (w > width) w = width;
+        if (w > 0) ui_at(top + i, left + (width - w) / 2, w, RACE_COL[P.race], line);
+    }
+    char b[128];
+    sheet_center(top + 8, left, width, "\033[1;97m", P.name);
+    sheet_center(top + 9, left, width, RACE_COL[P.race], RACE[P.race].n);
+    sheet_center(top + 10, left, width, "\033[36m", ORG[P.origin].n);
+    if (width < 26) {
+        snprintf(b, sizeof b, "Возраст %d", P.age);
+        sheet_center(top + 11, left, width, "\033[37m", b);
+        snprintf(b, sizeof b, "Ур.%d  Оп.%d/%d", P.lvl, P.xp, P.lvl * 25);
+        sheet_center(top + 12, left, width, "\033[37m", b);
+    } else {
+        snprintf(b, sizeof b, "Возраст %d  Ур.%d  Оп.%d/%d", P.age, P.lvl, P.xp, P.lvl * 25);
+        sheet_center(top + 11, left, width, "\033[37m", b);
+    }
+}
 static void sheet_screen(void) {
     int pg = sheet_page, gen = sheet_gen;
     page();
-    printf("\033[1m%s\033[0m  %s, %s, возраст %d  [стр. %d/3]\n\n", P.name, RACE[P.race].n, ORG[P.origin].n, P.age, pg + 1);
-    if (pg == 0) {
-        printf("  Прежде вы %s.\n\n  ", ORG[P.origin].d);
-        for (int i = 0; i < 6; i++) printf("%s %2d   ", STN[i], P.st[i]);
-        printf("\n\n  Здоровье %d   Мана %d   Уровень %d\n\n  Навыки:\n", P.mhp, P.mmp, P.lvl);
-        for (int i = 0; i < NSK; i += 2) printf("    %s: %d   |   %s: %d\n", SKN[i], P.sk[i], SKN[i + 1], P.sk[i + 1]);
-        printf("\n  Способности:\n");
-        for (int i = 0; i < P.nab; i++) printf("    %s (%d маны) - %s\n", AB[P.ab[i]].n, AB[P.ab[i]].cost, AB[P.ab[i]].d);
-    } else if (pg == 1) {
-        printf("  Черты:\n");
-        for (int i = 0; i < NTR; i++) if (has(i)) printf("    %c %s - %s\n", TRT[i].good ? '+' : '-', TRT[i].n, TRT[i].d);
-        printf("\n  Недуги:\n"); int any = 0;
-        for (int i = 0; i < ND; i++) if (P.dis[i] > 0) { any = 1; printf("    ! %s - %s%s\n", DIS[i].n, DIS[i].d, P.dis[i] > 20000 ? " (хронический)" : ""); }
-        if (!any) printf("    нет\n");
-    } else {
-        printf("  Семья:\n");
-        for (int i = 0; i < nfam; i++) printf("    %s %s (%d): %s%s\n", fam[i].rel, fam[i].name, fam[i].age, FATE[fam[i].fate], i == kin_idx ? "  <-- вы надеетесь найти" : "");
+    if (term_cols < 64 || term_rows < 24) {
+        /* Compact fallback for small terminals: portrait + text. */
+        printf("\033[1;93m%s\033[0m  %s, %s, возраст %d  [стр. %d/3]\n", P.name, RACE[P.race].n, ORG[P.origin].n, P.age, pg + 1);
+        for (int i = 0; i < 8; i++) printf("%s%s\033[0m\n", RACE_COL[P.race], PORTRAIT[P.race][i]);
+        printf("  %s\n", RACE_D[P.race]);
+        if (pg == 0) {
+            printf("  Прежде вы %s.\n\n  ", ORG[P.origin].d);
+            for (int i = 0; i < 6; i++) printf("%s %2d   ", STN[i], P.st[i]);
+            printf("\n\n  Здоровье %d/%d   Мана %d/%d   Уровень %d\n\n  Навыки:\n", P.hp, P.mhp, P.mp, P.mmp, P.lvl);
+            for (int i = 0; i < NSK; i += 2) printf("    %s: %d   |   %s: %d\n", SKN[i], P.sk[i], SKN[i + 1], P.sk[i + 1]);
+            printf("\n  Способности:\n");
+            for (int i = 0; i < P.nab; i++) printf("    %s (%d маны) - %s\n", AB[P.ab[i]].n, AB[P.ab[i]].cost, AB[P.ab[i]].d);
+        } else if (pg == 1) {
+            printf("  Черты:\n");
+            for (int i = 0; i < NTR; i++) if (has(i)) printf("    %c %s - %s\n", TRT[i].good ? '+' : '-', TRT[i].n, TRT[i].d);
+            printf("\n  Недуги:\n"); int any = 0;
+            for (int i = 0; i < ND; i++) if (P.dis[i] > 0) { any = 1; printf("    ! %s - %s%s\n", DIS[i].n, DIS[i].d, P.dis[i] > 20000 ? " (хронический)" : ""); }
+            if (!any) printf("    нет\n");
+        } else {
+            printf("  Семья:\n");
+            for (int i = 0; i < nfam; i++) printf("    %s %s (%d): %s%s\n", fam[i].rel, fam[i].name, fam[i].age, FATE[fam[i].fate], i == kin_idx ? "  <-- вы надеетесь найти" : "");
+        }
+        printf("\n  %s\n", gen ? "[ПРОБЕЛ] дальше   [r] новый герой   [ENTER] начать" : "[ПРОБЕЛ] дальше   [любая другая клавиша] закрыть");
+        fflush(stdout);
+        return;
     }
-    printf("\n  %s\n", gen ? "[ПРОБЕЛ] дальше   [r] новый герой   [ENTER] начать" : "[ПРОБЕЛ] дальше   [любая другая клавиша] закрыть");
+
+    /* Keep every write inside ui_frame()'s inner rectangle. */
+    int fw = imin(term_cols - 4, 90), fh = imin(term_rows - 2, 26);
+    int fx = (term_cols - fw) / 2 + 1, fy = (term_rows - fh) / 2 + 1;
+    int top = fy + 2, bottom = fy + fh - 3;
+    int left = fx + 2, lw = term_cols >= 80 ? 26 : 20;
+    int rx = left + lw + 3, rw = (fx + fw - 2) - rx; /* leave a space before the frame */
+    ui_frame();
+    char title[64]; snprintf(title, sizeof title, "- %s -", P.name);
+    sheet_center(fy + 1, fx + 2, fw - 4, "\033[1;93m", title);
+    char pg_s[24]; snprintf(pg_s, sizeof pg_s, "стр. %d/3", pg + 1);
+    ui_at(fy + 1, fx + fw - 10, 8, "\033[90m", pg_s);
+    for (int row = top; row <= bottom; row++) ui_at(row, rx - 2, 1, "\033[90m", "|");
+    sheet_left(top, left, lw);
+
+    char b[512], bb[16];
+    int bw = imin(12, rw / 4); if (bw < 6) bw = 6;
+    if (pg == 0) {
+        ui_at(top, rx, rw, "\033[1;36m", "СОСТОЯНИЕ");
+        bar(bb, P.hp, P.mhp, bw); snprintf(b, sizeof b, "Здоровье [%s] %d/%d", bb, P.hp, P.mhp);
+        ui_at(top + 1, rx, rw, P.hp * 3 < P.mhp ? "\033[91m" : "\033[92m", b);
+        bar(bb, P.mp, P.mmp, bw); snprintf(b, sizeof b, "Мана     [%s] %d/%d", bb, P.mp, P.mmp);
+        ui_at(top + 2, rx, rw, "\033[94m", b);
+        bar(bb, P.food, FOODMAX, bw); snprintf(b, sizeof b, "Еда      [%s] %s", bb, lvl3(P.food, 600, 300, 100, "сыт", "норма", "ГОЛОД", "ГОЛОД!"));
+        ui_at(top + 3, rx, rw, "\033[37m", b);
+        bar(bb, P.water, WATERMAX, bw); snprintf(b, sizeof b, "Вода     [%s] %s", bb, lvl3(P.water, 450, 250, 80, "утолена", "норма", "ЖАЖДА", "ЖАЖДА!"));
+        ui_at(top + 4, rx, rw, "\033[37m", b);
+        bar(bb, P.energy, ENMAX, bw); snprintf(b, sizeof b, "Сон      [%s] %s", bb, lvl3(P.energy, 600, 300, 100, "отдых", "норма", "УСТАЛ", "ИЗНУРЕН"));
+        ui_at(top + 5, rx, rw, "\033[37m", b);
+        if (gen) snprintf(b, sizeof b, "Новый герой. Мир ещё не создан.");
+        else if (lk == LK_OW) snprintf(b, sizeof b, "День %ld, %02d:%02d%s. %s (%d,%d)", ticks / 1440 + 1, (int)((ticks / 60) % 24), (int)(ticks % 60), is_night() ? ", ночь" : "", TI[ow.t[P.y][P.x]].name, P.x, P.y);
+        else if (lk == LK_TOWN) snprintf(b, sizeof b, "Город: %s", sites[csite].name);
+        else if (lk == LK_DUNG) snprintf(b, sizeof b, "%s, этаж %d", sites[csite].name, cdepth);
+        else snprintf(b, sizeof b, "Пустошь: %s", TI[ow.t[oy][ox]].name);
+        ui_at(top + 6, rx, rw, "\033[90m", b);
+
+        ui_at(top + 7, rx, rw, "\033[1;36m", "ХАРАКТЕРИСТИКИ");
+        int cw = rw / 3;
+        for (int i = 0; i < 6; i += 3) {
+            int row = top + 8 + i / 3;
+            for (int j = 0; j < 3; j++) {
+                snprintf(b, sizeof b, "%s %2d", STN[i + j], P.st[i + j]);
+                ui_at(row, rx + j * cw, cw, "\033[37m", b);
+            }
+        }
+        ui_at(top + 10, rx, rw, "\033[1;36m", "НАВЫКИ");
+        cw = rw / 2;
+        for (int i = 0; i < NSK; i += 2) {
+            int row = top + 11 + i / 2;
+            snprintf(b, sizeof b, "%s: %d", SKN[i], P.sk[i]); ui_at(row, rx, cw, "\033[37m", b);
+            snprintf(b, sizeof b, "%s: %d", SKN[i + 1], P.sk[i + 1]); ui_at(row, rx + cw, rw - cw, "\033[37m", b);
+        }
+        ui_at(top + 15, rx, rw, "\033[1;36m", "СПОСОБНОСТИ (a)");
+        for (int i = 0; i < P.nab && i < 2; i++) {
+            snprintf(b, sizeof b, "%d) %s (%d маны) - %s", i + 1, AB[P.ab[i]].n, AB[P.ab[i]].cost, AB[P.ab[i]].d);
+            ui_at(top + 16 + i, rx, rw, "\033[37m", b);
+        }
+        if (!P.nab) ui_at(top + 16, rx, rw, "\033[90m", "нет");
+    } else if (pg == 1) {
+        ui_at(top, rx, rw, "\033[1;36m", "ЧЕРТЫ");
+        int row = top + 1, traits = 0;
+        for (int i = 0; i < NTR && row <= top + 6; i++) if (has(i)) {
+            snprintf(b, sizeof b, "%c %s - %s", TRT[i].good ? '+' : '-', TRT[i].n, TRT[i].d);
+            ui_at(row++, rx, rw, TRT[i].good ? "\033[92m" : "\033[91m", b); traits++;
+        }
+        if (!traits) ui_at(top + 1, rx, rw, "\033[90m", "нет");
+        ui_at(top + 7, rx, rw, "\033[1;36m", "НЕДУГИ");
+        int diseases = 0, shown = 0;
+        for (int i = 0; i < ND; i++) if (P.dis[i] > 0) diseases++;
+        row = top + 8;
+        for (int i = 0; i < ND && shown < 3; i++) if (P.dis[i] > 0) {
+            snprintf(b, sizeof b, "! %s - %s%s", DIS[i].n, DIS[i].d, P.dis[i] > 20000 ? " (хронический)" : "");
+            ui_at(row++, rx, rw, "\033[91m", b); shown++;
+        }
+        if (!diseases) ui_at(top + 8, rx, rw, "\033[92m", "нет - вы здоровы");
+        else if (diseases > shown) { snprintf(b, sizeof b, "... ещё %d недуга(ов)", diseases - shown); ui_at(top + 11, rx, rw, "\033[90m", b); }
+        ui_at(top + 13, rx, rw, "\033[1;36m", "СНАРЯЖЕНИЕ И ВЕЩИ");
+        snprintf(b, sizeof b, "Оружие: %s (%dк%d)", WP[P.wpn].n, WP[P.wpn].dn, WP[P.wpn].ds); ui_at(top + 14, rx, rw, "\033[37m", b);
+        snprintf(b, sizeof b, "Броня: %s (+%d)", ARM[P.arm].n, ARM[P.arm].v + has(TR_THICK)); ui_at(top + 15, rx, rw, "\033[37m", b);
+        snprintf(b, sizeof b, "Золото %d  Самоцветы %d  Припасы %d  Фляги %d", P.gold, P.gem, P.ration, P.flask); ui_at(top + 16, rx, rw, "\033[37m", b);
+        snprintf(b, sizeof b, "Зелья %d  Бинты %d  Стрелы %d  Дерево %d  Травы %d", P.potion, P.bandage, P.arrow, P.wood, P.herb); ui_at(top + 17, rx, rw, "\033[37m", b);
+    } else {
+        ui_at(top, rx, rw, "\033[1;36m", "СЕМЬЯ");
+        for (int i = 0; i < nfam && i < 10; i++) {
+            snprintf(b, sizeof b, "%s %s (%d): %s%s", fam[i].rel, fam[i].name, fam[i].age, FATE[fam[i].fate], i == kin_idx ? "  <-- найти" : "");
+            ui_at(top + 1 + i, rx, rw, i == kin_idx ? "\033[93m" : "\033[37m", b);
+        }
+        if (!nfam) ui_at(top + 1, rx, rw, "\033[90m", "нет");
+        ui_at(top + 12, rx, rw, "\033[1;36m", "ПУТЬ");
+        if (quest && lair_i >= 0) {
+            int dx = sites[lair_i].x - owx(), dy = sites[lair_i].y - owy();
+            snprintf(b, sizeof b, "Логово зла X: %s, %d лиг", compass(dx, dy), imax(abs(dx), abs(dy)));
+            ui_at(top + 13, rx, rw, "\033[95m", b);
+        } else ui_at(top + 13, rx, rw, "\033[37m", "Спросите старейшину в городе о великом зле.");
+        snprintf(b, sizeof b, "Побеждено врагов: %d. Дней в пути: %ld.", kills, gen ? 0 : ticks / 1440 + 1);
+        ui_at(top + 14, rx, rw, "\033[37m", b);
+        ui_at(top + 16, rx, rw, "\033[90m", RACE_D[P.race]);
+        ui_at(top + 17, rx, rw, "\033[37m", ORG[P.origin].d);
+    }
+    const char *footer;
+    if (gen) footer = term_cols < 80 ? "[ПРОБЕЛ] дальше  [r] новый  [ENTER] начать" : "[ПРОБЕЛ] дальше   [r] новый герой   [ENTER] начать";
+    else footer = term_cols < 80 ? "[ПРОБЕЛ] дальше   [Esc] закрыть" : "[ПРОБЕЛ] дальше   [любая другая клавиша] закрыть";
+    sheet_center(fy + fh - 2, fx + 2, fw - 4, "\033[90m", footer);
     fflush(stdout);
 }
 static void sheet(int pg, int gen) {
@@ -1060,6 +1285,28 @@ static void use_menu(void) {
 }
 static void inventory_screen(void) {
     page();
+    if (term_cols >= 64 && term_rows >= 22) {
+        int fw = imin(term_cols - 4, 90), fh = imin(term_rows - 2, 26);
+        int fx = (term_cols - fw) / 2 + 1, fy = (term_rows - fh) / 2 + 1;
+        int left = fx + 2, width = fw - 4, top = fy + 2;
+        ui_frame();
+        sheet_center(fy + 1, left, width, "\033[1;93m", "- Инвентарь -");
+        char b[256];
+        ui_at(top, left, width, "\033[1;36m", "СНАРЯЖЕНИЕ");
+        snprintf(b, sizeof b, "Оружие: %s (%dк%d, точность %+d)", WP[P.wpn].n, WP[P.wpn].dn, WP[P.wpn].ds, WP[P.wpn].hit);
+        ui_at(top + 1, left, width, "\033[37m", b);
+        snprintf(b, sizeof b, "Броня:  %s (+%d)", ARM[P.arm].n, ARM[P.arm].v + has(TR_THICK));
+        ui_at(top + 2, left, width, "\033[37m", b);
+        ui_at(top + 4, left, width, "\033[1;36m", "ВЕЩИ");
+        snprintf(b, sizeof b, "Золото %d   Самоцветы %d", P.gold, P.gem); ui_at(top + 5, left, width, "\033[37m", b);
+        snprintf(b, sizeof b, "Припасы %d   Фляги с водой %d", P.ration, P.flask); ui_at(top + 6, left, width, "\033[37m", b);
+        snprintf(b, sizeof b, "Целебные зелья %d   Бинты %d", P.potion, P.bandage); ui_at(top + 7, left, width, "\033[37m", b);
+        snprintf(b, sizeof b, "Стрелы %d   Дерево %d   Травы %d", P.arrow, P.wood, P.herb); ui_at(top + 8, left, width, "\033[37m", b);
+        ui_at(top + 10, left, width, "\033[90m", "x - использовать предмет / сделать стрелы");
+        sheet_center(fy + fh - 2, left, width, "\033[90m", "[любая клавиша]");
+        fflush(stdout);
+        return;
+    }
     printf("\033[1mИнвентарь\033[0m\n\n  Оружие: %s (%dк%d)\n  Броня:  %s (+%d)\n\n", WP[P.wpn].n, WP[P.wpn].dn, WP[P.wpn].ds, ARM[P.arm].n, ARM[P.arm].v + has(TR_THICK));
     printf("  Золото %d   Самоцветы %d\n  Припасы %d   Фляги с водой %d\n  Целебные зелья %d   Бинты %d\n  Стрелы %d   Дерево %d   Травы %d\n\n  [любая клавиша]\n",
            P.gold, P.gem, P.ration, P.flask, P.potion, P.bandage, P.arrow, P.wood, P.herb);
@@ -1210,7 +1457,7 @@ void draw(void) {
     last_cols = term_cols; last_rows = term_rows;
     ap("\033[H\033[1;93m%s\033[0m", fit(" R U N E W A S T E", imin(20, cols), 0));
     if (cols >= 46) {
-        const char *hint = "[Esc] Меню  [?] Помощь"; int x = cols - text_width(hint) + 1;
+        const char *hint = "[Esc] Меню  [b] Помощь"; int x = cols - text_width(hint) + 1;
         ap("\033[1;%dH\033[36m%s\033[0m", x, hint);
     } else if (cols >= 32) ap("\033[1;22H\033[36mEsc: меню\033[0m");
     ap("\033[K");
@@ -1246,8 +1493,8 @@ void draw(void) {
     }
     if (map_h >= 25 && n + 6 <= map_h) {
         pl[n++][0] = 0; snprintf(pl[n++], 256, "\033[1mКарта / управление\033[0m");
-        snprintf(pl[n++], 256, "@ вы  H город  O руины"); snprintf(pl[n++], 256, "X логово  > войти");
-        snprintf(pl[n++], 256, "i вещи  c герой  ? помощь"); snprintf(pl[n++], 256, "Esc меню  Q выход");
+        snprintf(pl[n++], 256, "@ вы  H город  O руины"); snprintf(pl[n++], 256, "X логово  r войти");
+        snprintf(pl[n++], 256, "v вещи  c герой  b помощь"); snprintf(pl[n++], 256, "Esc меню  Q выход");
     }
 
     for (int r = 0; r < map_h; r++) {
@@ -1298,7 +1545,7 @@ static void mv(int dx, int dy) {
     if (lk == LK_OW) {
         if (t == T_MOUNT) { P.energy = imax(0, P.energy - 15); }
         if (t == T_SWAMP && pct(4 * (1 + has(TR_SICK) * 2))) infect(D_FEVER);
-        int s = sg[ny][nx]; if (s) { sites[s - 1].known = 1; msg("Вы дошли: %s. Нажмите >, чтобы войти.", sites[s - 1].name); }
+        int s = sg[ny][nx]; if (s) { sites[s - 1].known = 1; msg("Вы дошли: %s. Нажмите r, чтобы войти.", sites[s - 1].name); }
         advance(TI[t].cost, 0);
     } else {
         if (t == T_CHEST) { loot_chest(); m->t[ny][nx] = T_FLOOR; }
@@ -1318,16 +1565,24 @@ static void stairs(int down) {
 }
 static void help_screen(void) {
     page();
-    printf("\033[1mRUNEWASTE - управление\033[0m\n\n"
-           "  hjkl / стрелки - движение и атака; yubn - диагонали\n"
-           "  Подойдите к жителю вплотную или нажмите t, чтобы говорить.\n\n"
-           "  .  ждать       z  отдых/лагерь    e  есть        q  пить\n"
-           "  a  способность f  стрела         g  собирать    U  предмет/крафт\n"
-           "  > / Enter  войти / лестница вниз  <  лестница вверх\n"
-           "  i  инвентарь  c  герой           ?  помощь      Q  выход\n"
-           "  Esc  меню и настройки; размер игры следует за размером терминала.\n\n"
-           "  Мир: H - город, O - подземелье, X - логово великого зла.\n"
-           "  Следите за едой, водой, сном и болезнями. Победите босса в X.\n\n"
+    printf("\033[1;93mRUNEWASTE v%s - управление\033[0m\n\n", GAME_VERSION);
+    printf("  Движение: нумпад (правая рука)\n"
+           "        7   8   9\n"
+           "        4   5   6\n"
+           "        1   2   3\n\n"
+           "  7 - вверх-влево;  8 - вверх;  9 - вверх-вправо\n"
+           "  4 - влево;        5 - ждать;  6 - вправо\n"
+           "  1 - вниз-влево;   2 - вниз;   3 - вниз-вправо\n"
+           "  Стрелки - запасной вариант. При выключенном NumLock нумпад\n"
+           "  также отправляет Home/End/PgUp/PgDn для диагоналей.\n\n"
+           "  Действия: левая рука\n"
+           "  q пить | w вверх | e есть | r войти/вниз\n"
+           "  t говорить | a способность | s ждать | d войти\n"
+           "  f стрела | g собирать | z отдых | x предметы\n"
+           "  c персонаж | v инвентарь | b помощь | Esc меню | Q выход\n\n"
+           "  Старые псевдонимы: . ждать, >/< лестницы, U предметы, i вещи, ? помощь.\n"
+           "  В меню: стрелки или w/s - выбор, Enter - подтвердить; 1-4 - пункты.\n\n"
+           "  Найдите старейшину и победите босса в логове X.\n"
            "  [любая клавиша / Esc - назад]\n");
     fflush(stdout);
 }
@@ -1377,7 +1632,7 @@ static void menu_screen(void) {
         while (len > lead && castle_art[i][len - 1] == ' ') len--;
         if (len > lead) { art_w = imax(art_w, len); art_min = imin(art_min, lead); }
     }
-    int content = (art ? art_h + 2 : 0) + 8;
+    int content = (art ? art_h + 2 : 0) + 9;
     int row = (term_rows - content) / 2 + 1; if (row < (art ? 3 : 1)) row = art ? 3 : 1;
     if (art) {
         int x = (term_cols - (art_w - art_min)) / 2 + 1 - art_min; if (x < 1) x = 1;
@@ -1385,6 +1640,7 @@ static void menu_screen(void) {
         row += art_h + 1;
     }
     ui_center(row++, 0, "\033[1;93m", "R U N E W A S T E");
+    { char ver[32]; snprintf(ver, sizeof ver, "v%s", GAME_VERSION); ui_center(row++, 0, "\033[90m", ver); }
     ui_center(row++, 0, "\033[36m", menu_paused ? "Пауза - мир подождет." : "Падшие королевства. Серая чума. Спящие драконы.");
     if (term_rows >= 26) row++;
     const char *labels[] = {menu_paused ? "Продолжить" : "Новая игра", "Настройки", "Управление", "Выход"};
@@ -1392,9 +1648,10 @@ static void menu_screen(void) {
         char b[96]; snprintf(b, sizeof b, "%s %d. %s %s", i == menu_sel ? ">" : " ", i + 1, labels[i], i == menu_sel ? "<" : " ");
         ui_center_box(row + i, 28, i == menu_sel ? "\033[1;97;44m" : "\033[37m", b);
     }
-    row += 5;
-    if (term_rows >= 18) ui_center(row, 0, "\033[90m", menu_paused ? "Стрелки: выбор   Enter: выбрать   Esc: продолжить" : "Стрелки / 1-4: выбор   Enter: выбрать   Esc: выход");
-    if (term_rows >= 25) ui_center(row + 1, 0, "\033[90m", "Игра автоматически подстраивается под размер терминала.");
+    row += 4;
+    if (term_rows >= 26) row++;
+    if (term_rows >= 18) ui_center(row, 0, "\033[90m", menu_paused ? "Стрелки / w/s: выбор   Enter: выбрать   Esc: продолжить" : "Стрелки / w/s / 1-4: выбор   Enter: выбрать   Esc: выход");
+    if (term_rows == 25 || term_rows >= 27) ui_center(row + 1, 0, "\033[90m", "Игра автоматически подстраивается под размер терминала.");
     fflush(stdout);
 }
 static void settings_screen(void) {
@@ -1422,15 +1679,14 @@ static void settings_menu(void) {
     for (;;) {
         int k = wait_key(); if (g_quit) break;
         if (k == 27 || k == '0') break;
-        if (k == KEY_UP || k == 'k' || k == 'w') settings_sel = (settings_sel + 1) % 2;
+        if (k == '1') { settings_sel = 0; language = LANG_RU; settings_status = save_settings() ? 1 : -1; }
+        else if (k == '2') break;
+        else if (k == KEY_UP || k == 'k' || k == 'w' || k == '8') settings_sel = (settings_sel + 1) % 2;
         else if (k == KEY_DOWN || k == 'j' || k == 's') settings_sel = (settings_sel + 1) % 2;
-        else if (k == '1' || k == '2') settings_sel = k - '1';
         else if (k == '\r' || k == '\n' || k == ' ') {
             if (settings_sel == 1) break;
             language = LANG_RU; settings_status = save_settings() ? 1 : -1;
         }
-        if (k == '1') { language = LANG_RU; settings_status = save_settings() ? 1 : -1; }
-        if (k == '2') break;
         settings_screen();
     }
     screen_redraw = prev;
@@ -1439,7 +1695,7 @@ static int main_menu(int paused) {
     menu_paused = paused; menu_sel = 0; screen_redraw = menu_screen; menu_screen();
     for (;;) {
         int k = wait_key(); if (g_quit) return 0;
-        if (k == KEY_UP || k == 'k' || k == 'w') menu_sel = (menu_sel + 3) % 4;
+        if (k == KEY_UP || k == 'k' || k == 'w' || k == '8') menu_sel = (menu_sel + 3) % 4;
         else if (k == KEY_DOWN || k == 'j' || k == 's') menu_sel = (menu_sel + 1) % 4;
         else if (k == KEY_HOME) menu_sel = 0;
         else if (k == KEY_END) menu_sel = 3;
@@ -1456,15 +1712,27 @@ static int main_menu(int paused) {
 }
 static void handle(int k) {
     switch (k) {
-    case 'h': case KEY_LEFT: mv(-1, 0); break; case 'l': case KEY_RIGHT: mv(1, 0); break;
-    case 'k': case KEY_UP: mv(0, -1); break; case 'j': case KEY_DOWN: mv(0, 1); break;
-    case 'y': mv(-1, -1); break; case 'u': mv(1, -1); break; case 'b': mv(-1, 1); break; case 'n': mv(1, 1); break;
-    case '.': advance(lk == LK_OW ? 10 : 1, 0); break;
+    /* Movement: numpad. With NumLock on the terminal sends digits; with it
+     * off, the same keys arrive as arrows/Home/End/PgUp/PgDn. */
+    case '7': case KEY_HOME: mv(-1, -1); break;
+    case '8': case KEY_UP: mv(0, -1); break;
+    case '9': case KEY_PGUP: mv(1, -1); break;
+    case '4': case KEY_LEFT: mv(-1, 0); break;
+    case '5': case KEY_KP5: advance(lk == LK_OW ? 10 : 1, 0); break; /* wait */
+    case '6': case KEY_RIGHT: mv(1, 0); break;
+    case '1': case KEY_END: mv(-1, 1); break;
+    case '2': case KEY_DOWN: mv(0, 1); break;
+    case '3': case KEY_PGDN: mv(1, 1); break;
+    /* Everything else is reachable with the left hand. Old punctuation,
+     * U and i remain as aliases for players upgrading from the old build. */
+    case 's': case '.': case KEY_DEL: advance(lk == LK_OW ? 10 : 1, 0); break; /* wait */
     case 'z': rest(); break; case 'e': eat(); break; case 'q': drink(); break;
     case 'a': ability(); break; case 'f': fire_arrow(); break; case 'g': forage(); break;
-    case 'U': use_menu(); break; case 't': talk_adj(); break;
-    case '>': case '\r': case '\n': stairs(1); break; case '<': stairs(0); break;
-    case 'i': inventory(); break; case '?': help(); break;
+    case 'x': case 'U': use_menu(); break; case 't': talk_adj(); break;
+    case 'r': case 'd': case '>': case '\r': case '\n': stairs(1); break; /* enter / down */
+    case 'w': case '<': stairs(0); break;                                  /* up */
+    case 'v': case 'i': inventory(); break;
+    case 'b': case '?': help(); break;
     case 'c': { int pg = 0; for (;;) { sheet(pg, 0); int c = wait_key(); if (c == ' ') pg = (pg + 1) % 3; else break; } screen_redraw = draw; } break;
     case 27: case 'm': if (!main_menu(1)) g_quit = 1; screen_redraw = draw; break;
     case 'Q': { int answer = prompt("Выйти из игры? (y/д - да, n/н - нет)"); if (answer == 'y' || answer == 'Y') g_quit = 1; } break;
@@ -1498,7 +1766,7 @@ int main(int argc, char **argv) {
         } }
     gen_world();
     P.x = sites[0].x; P.y = sites[0].y; cur = &ow; lk = LK_OW; ticks = 8 * 60;
-    msg("Вы перед %s. ? - помощь, > - войти.", sites[0].name);
+    msg("Вы перед %s. b - помощь, r - войти, 7-9/4-6/1-3 - движение.", sites[0].name);
     msg("Найдите старейшину: он знает о зле, терзающем землю.");
     screen_redraw = draw;
     while (!dead && !victory && !g_quit) {
