@@ -1,5 +1,5 @@
 /*
- * RUNEWASTE v2.0.0 - fantasy survival roguelike in the spirit of Cataclysm: DDA
+ * RUNEWASTE v2.1.0 - fantasy survival roguelike in the spirit of Cataclysm: DDA
  * C99 + x86-64 inline assembly (with portable fallbacks).
  * ASCII map and art; Russian UTF-8 interface. No external libraries.
  *
@@ -11,6 +11,8 @@
  * under the left hand, and a character sheet with an ASCII race portrait.
  * v2.0.0: childhood and hidden lifespan, accelerated time, accessible towns,
  * configurable side-panel hints and a larger life-event content pack.
+ * v2.1.0: clean racial portraits, a paginated family tree in the Esc menu,
+ * random parental/family fates and caregiving, and restricted infant years.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -30,15 +32,17 @@
 
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 
-#define GAME_VERSION "2.0.0"
+#define GAME_VERSION "2.1.0"
 
 #define TICKS_PER_HOUR 60
 #define CHILDHOOD_AGE 16
+#define INFANT_AGE 3
 
 #define MW 160
 #define MH 80
 #define MAXE 96
 #define MAXS 48
+#define FAM_MAX 32
 #define FOODMAX 1000
 #define WATERMAX 800
 #define ENMAX 1000
@@ -150,102 +154,101 @@ static const char *RACE_D[] = {
 };
 /* A small racial longevity bias; the exact number remains hidden. */
 static const int RACE_LIFE[6] = {0, 12, 6, 0, 4, 8};
-/* Detailed ASCII portraits based on program-generated artwork.
- * The generated portraits were refined into terminal-friendly contours;
- * no runtime image files or external libraries are needed. */
+/* Clean terminal line art for the six races.
+ * Every row uses the same 32-column canvas; no image files are needed. */
 #define PORTRAIT_COLS 32
 #define PORTRAIT_ROWS 14
 static const char *PORTRAIT[6][PORTRAIT_ROWS] = {
     { /* Человек */
-        "         .------------.",
-        "       .'  ##########  '.",
-        "     /  ####  ____  ####  \\",
-        "   |  ###  /  o  o  \\  ###  |",
-        "   |  ### |    __    | ###  |",
-        "   |  ###  \\  /  \\  /  ###  |",
-        "   \\ ###   \\  --  /   ###  /",
-        "     '. ###  '----'  ### .'",
-        "       '- .####  ####.-'",
-        "         /   |    |   \\",
-        "        /____|____|____\\",
-        "       /  /      \\      \\",
-        "      /__/________\\______\\",
-        "     /____________________\\" },
+        "            .--------.",
+        "          .'  .----.  '.",
+        "         /   /      \\   \\",
+        "        |   |  o  o  |   |",
+        "        |   |   __   |   |",
+        "         \\   \\  '--' /  /",
+        "          '.  '----'  .'",
+        "            |        |",
+        "           /|        |\\",
+        "          / |________| \\",
+        "         /__|        |__\\",
+        "            /        \\",
+        "           /          \\",
+        "          /____________\\" },
     { /* Эльф */
-        "         .------------.",
-        "       .'  ##########  '.",
-        "     /  ###  ______  ###  \\",
-        "    /  ##  /  o  o  \\  ##  \\",
-        "    <  ## |    __    | ##  >",
-        "    <  ##  \\  /  \\  /  ##  >",
-        "    \\ ##   \\  --  /   ##  /",
-        "      '.##   '----'   ##.'",
-        "        '- .##    ##.-'",
-        "          /  |    |  \\",
-        "         /___|____|___\\",
-        "        /  /      \\    \\",
-        "       /__/________\\____\\",
-        "      /__________________\\" },
+        "            .--------.",
+        "          .'  ~~~~~~  '.",
+        "         /   /      \\   \\",
+        "        <   |  o  o  |   >",
+        "        <   |   __   |   >",
+        "         \\   \\  '--' /  /",
+        "          '.  '----'  .'",
+        "            |        |",
+        "           /|        |\\",
+        "          / |  /\\    | \\",
+        "         /__| /  \\   |__\\",
+        "            /  \\  /  \\",
+        "           /    \\/    \\",
+        "          /____________\\" },
     { /* Дварф */
-        "          .----------.",
-        "       .'  ##########  '.",
-        "     /  ####  ____  ####  \\",
-        "   |  ###  /  o  o  \\  ###  |",
-        "   |  ### |    __    | ###  |",
-        "   |  ###  \\  /  \\  /  ###  |",
-        "    \\ ###  /------\\  ###  /",
-        "     '.### /######\\ ### .'",
-        "        '- .###||###.-'",
-        "          /  ##||##  \\",
-        "         /___##||##___\\",
-        "        /  ###||###    \\",
-        "       /___###||###_____\\",
-        "     /___________________\\" },
-    { /* Полурослик */
         "           .--------.",
-        "         .'  ~~~~~~  '.",
-        "       /  ~~  ____  ~~  \\",
-        "     <  ~  /  o  o  \\  ~  >",
-        "     <  ~ |    __    | ~  >",
-        "     \\ ~  \\  /  \\  /  ~  /",
-        "       '.~   \\ -- /   ~.'",
-        "       '- .~  '--'  ~.-'",
-        "          /  |    |  \\",
-        "         /___|____|___\\",
-        "        /  /      \\    \\",
-        "       /__/________\\____\\",
-        "      /__________________\\",
-        "   /  [==]  /______\\  [==]  \\" },
+        "         .'  .----.  '.",
+        "        /   /------\\   \\",
+        "       |   |  o  o  |   |",
+        "       |   |   __   |   |",
+        "        \\   \\ /----\\  /",
+        "         '.  |====|  .'",
+        "           |  |====|  |",
+        "          /|  |====|  |\\",
+        "         / |__|====|__| \\",
+        "        /__|  |====|  |__\\",
+        "           /   |====|   \\",
+        "          /    |====|    \\",
+        "         /_____|====|_____\\" },
+    { /* Полурослик */
+        "              .------.",
+        "            .'  (())  '.",
+        "           /   /    \\   \\",
+        "          <   | o  o |   >",
+        "          <   |  __  |   >",
+        "           \\   \\ '--' /  /",
+        "            '.  '----' .'",
+        "              |      |",
+        "             /|      |\\",
+        "            / |______| \\",
+        "           /__|      |__\\",
+        "              /      \\",
+        "             /  [==]  \\",
+        "            /__________\\" },
     { /* Полуорк */
-        "         .------------.",
-        "       .'  ##########  '.",
-        "     /  ####  ____  ####  \\",
-        "    <  ##  /  o  o  \\  ##  >",
-        "    <  ## |   /\\/\\   | ##  >",
-        "    \\ ##  \\  \\__/  /  ##  /",
-        "      '.##  /V  V\\  ## .'",
-        "       '- .## /\\/\\ ##.-'",
-        "          /  ##||##  \\",
-        "         /___##||##___\\",
-        "        /  ###||###    \\",
-        "       /___###||###_____\\",
-        "     /___________________\\",
-        "    /   V        V        \\" },
+        "           .--------.",
+        "         .'  .----.  '.",
+        "        /   /------\\   \\",
+        "       <   |  o  o  |   >",
+        "       <   |  /\\/\\   |   >",
+        "        \\   \\ \\__/  /  /",
+        "         '.  /V  V\\  .'",
+        "           |  /\\/\\  |",
+        "          /|  |====|  |\\",
+        "         / |__|====|__| \\",
+        "        /__|  |====|  |__\\",
+        "           /   |====|   \\",
+        "          /    |====|    \\",
+        "         /_____|====|_____\\" },
     { /* Тифлинг */
-        "        /\\            /\\",
-        "       /  \\  ______  /  \\",
-        "      /    \\/      \\/    \\",
-        "    <  ##  /  o  o  \\  ##  >",
-        "    <  ## |    __    | ##  >",
-        "    \\ ##  \\  /  \\  /  ##  /",
-        "     '.##   \\ -- /   ## .'",
-        "      '- .##  '--'  ##.-'",
-        "          /  |    |  \\",
-        "         /___|____|___\\",
-        "        /  /      \\    \\",
-        "       /__/________\\____\\",
-        "      /__________________\\",
-        "   /  ~      \\____/      ~  \\" },
+        "           /\\          /\\",
+        "          /  \\________/  \\",
+        "         /   /      \\   \\",
+        "        <   |  o  o  |   >",
+        "        <   |   __   |   >",
+        "         \\   \\  '--' /  /",
+        "          '.  '----'  .'",
+        "            |        |",
+        "           /|        |\\",
+        "          / |________| \\",
+        "         /__|        |__\\",
+        "            /        \\",
+        "           /  ~    ~  \\",
+        "          /____\\__/____\\" },
 };
 
 static const struct { const char *n; int s[6]; const char *d; } ORG[] = {
@@ -296,9 +299,13 @@ static const struct { const char *n; int v; } ARM[] = {
     {"Лохмотья",0}, {"Стеганый камзол",1}, {"Кожаная броня",2}, {"Клепаная кожа",3}, {"Кольчуга",4}, {"Латы",6}
 };
 #define NARM 6
+enum { F_ALIVE, F_PLAGUE, F_BANDITS, F_WAR, F_MISSING, F_RENEGED, F_DUNGEON, F_OLD,
+       F_CHILDBIRTH, F_LEFT };
 static const char *FATE[] = {"жив и здоров","умер от Серой Чумы","убит разбойниками","пал в последней войне",
-    "исчез в пустошах","отрекся от вас","гниет в подземелье","умер от старости"};
-static const char *FATE_SHORT[] = {"жив","чума","разбойники","война","пропал","отрёкся","подземелье","старость"};
+    "исчез в пустошах","отрекся от вас","гниет в подземелье","умер от старости",
+    "умерла при родах","ушёл из семьи"};
+static const char *FATE_SHORT[] = {"жив","чума","разбойники","война","пропал","отрёкся","подземелье","старость",
+    "роды","ушёл"};
 
 typedef struct { const char *n; char ch; u8 col; int hp, dn, ds, def, xp, lv; } MInfo;
 enum { M_RAT, M_WOLF, M_GOBLIN, M_BANDIT, M_SKEL, M_SPIDER, M_ORC, M_WRAITH, M_OGRE, M_TROLL,
@@ -323,7 +330,11 @@ typedef struct { int w, h; u8 t[MH][MW]; u8 seen[MH][MW]; u8 vis[MH][MW]; } Map;
 typedef struct { int x, y, type, cleared, maxd, known, bosstype; char name[40]; } Site;
 enum { S_TOWN, S_DUNG, S_LAIR };
 typedef struct { int x, y, hp, mhp, type, hostile, role, boss, awake, alive; char name[40]; } Ent;
-typedef struct { char rel[24], name[16]; int age, fate; } Kin;
+enum { KIN_MOTHER, KIN_FATHER, KIN_SIBLING, KIN_GRANDPARENT, KIN_AUNT_UNCLE, KIN_COUSIN, KIN_OTHER };
+typedef struct {
+    char rel[40], name[24];
+    int age, fate, kind, parent, parent2;
+} Kin;
 typedef struct {
     char name[24]; int race, origin, age;
     int st[6], hp, mhp, mp, mmp, food, water, energy;
@@ -340,7 +351,9 @@ static Map ow, loc; static Map *cur = &ow;
 static signed char sg[MH][MW];
 static Site sites[MAXS]; static int nsite, lair_i = -1, kin_town = -1, kin_idx = -1;
 static Ent E[MAXE];
-static Pl P; static Kin fam[10]; static int nfam; static int pr[NSK];
+enum { UP_PARENTS, UP_RELATIVES, UP_ORPHANAGE };
+static Pl P; static Kin fam[FAM_MAX]; static int nfam; static int pr[NSK];
+static int hero_mother = -1, hero_father = -1, caregiver_idx = -1, upbringing = UP_ORPHANAGE;
 static int ox, oy, lk, csite, cdepth, quest, dead, victory, g_quit, kills, kin_done;
 static int sux, suy, sdx, sdy;
 static long ticks; static char cause[80];
@@ -358,7 +371,9 @@ static int life_limit(void) {
     int limit = (P.life_total + P.life_mod) / 2;
     return limit < 0 ? 0 : limit;
 }
+static int early_child(void) { return P.age < INFANT_AGE; }
 static const char *age_stage(void) {
+    if (P.age < INFANT_AGE) return "раннее детство";
     if (P.age < 12) return "детство";
     if (P.age < CHILDHOOD_AGE) return "юность";
     if (P.age < 45) return "взрослый возраст";
@@ -383,7 +398,10 @@ static void update_age(void) {
     if (new_age < 0) new_age = 0;
     P.age = new_age;
     while (!dead && P.next_milestone && P.age >= P.next_milestone) {
-        if (P.next_milestone == CHILDHOOD_AGE) {
+        if (P.next_milestone == INFANT_AGE) {
+            msg("Тебе исполнилось %d. Теперь ты можешь ходить и действовать сам.", INFANT_AGE);
+            P.next_milestone = CHILDHOOD_AGE;
+        } else if (P.next_milestone == CHILDHOOD_AGE) {
             msg("Тебе исполнилось %d. Детство позади — теперь ты сам решаешь свой путь.", CHILDHOOD_AGE);
             P.next_milestone = 30;
         } else if (P.next_milestone == 30) {
@@ -626,6 +644,9 @@ static const char *compass(int dx, int dy) {
 
 /* ================= FORWARD DECLS ================= */
 static int advance(int n);
+static int action_advance(int n);
+static int infant_block(const char *action);
+static const char *upbringing_text(void);
 static void change_lifespan(int delta, const char *reason);
 static void fov(void);
 static void start_wild(int ambush);
@@ -981,6 +1002,8 @@ static void start_wild(int ambush) {
 }
 
 static void enter_site(int si) {
+    if (si < 0 || si >= nsite) return;
+    if (infant_block("входить в локации")) return;
     ox = P.x; oy = P.y; cur = &loc; csite = si; cdepth = 1; sites[si].known = 1;
     if (sites[si].type == S_TOWN) { lk = LK_TOWN; gen_town(si); msg("Вы проходите через ворота: %s.", sites[si].name); }
     else { lk = LK_DUNG; gen_dungeon(si, 1, 0); msg("Вы спускаетесь: %s...", sites[si].name); }
@@ -1026,6 +1049,17 @@ static void fov(void) {
 static void prac(int k) {
     if (++pr[k] >= 8 * (P.sk[k] + 1) && P.sk[k] < 8) { pr[k] = 0; P.sk[k]++; msg("Навык «%s» повышен до %d!", SKN[k], P.sk[k]); }
 }
+static int infant_block(const char *action) {
+    if (!early_child()) return 0;
+    msg("Тебе меньше %d лет: %s пока нельзя.", INFANT_AGE, action);
+    return 1;
+}
+static int learning_skill(void) {
+    /* Infants can learn care, survival and speech, not combat or magic. */
+    if (!early_child()) return rnd(NSK);
+    static const int basic[] = {SK_SURV, SK_MED, SK_SPEECH};
+    return basic[rnd(3)];
+}
 static void infect(int d) {
     if (P.dis[d] > 0) return;
     if (has(TR_SURV) && !pct(30)) return;
@@ -1039,42 +1073,117 @@ static int hurt(int d, const char *c) {
     if (P.hp <= 0) { dead = 1; snprintf(cause, sizeof cause, "%s", c); }
     return d;
 }
-static void add_kin(const char *rel, int age, int fate) {
-    if (nfam >= 10) return;
-    Kin *k = &fam[nfam++]; snprintf(k->rel, sizeof k->rel, "%s", rel); gen_name(k->name); k->name[15] = 0;
-    k->age = age; k->fate = fate;
+static int add_kin_kind(const char *rel, int age, int fate, int kind, int parent, int parent2) {
+    if (nfam >= FAM_MAX) return -1;
+    int i = nfam++;
+    Kin *k = &fam[i];
+    memset(k, 0, sizeof *k);
+    snprintf(k->rel, sizeof k->rel, "%s", rel);
+    gen_name(k->name);
+    k->age = age; k->fate = fate; k->kind = kind;
+    k->parent = parent; k->parent2 = parent2;
+    return i;
+}
+static int add_kin(const char *rel, int age, int fate) {
+    return add_kin_kind(rel, age, fate, KIN_OTHER, -1, -1);
 }
 static int rfate(int age) {
     int r = rnd(100);
-    int f = r < 45 ? 0 : r < 58 ? 1 : r < 68 ? 2 : r < 76 ? 3 : r < 86 ? 4 : r < 92 ? 5 : r < 96 ? 6 : 7;
-    if (f == 7 && age < 55) f = 0;
+    int f = r < 45 ? F_ALIVE : r < 58 ? F_PLAGUE : r < 68 ? F_BANDITS :
+            r < 76 ? F_WAR : r < 86 ? F_MISSING : r < 92 ? F_RENEGED : r < 96 ? F_DUNGEON : F_OLD;
+    if (f == F_OLD && age < 55) f = F_ALIVE;
     return f;
+}
+static int parent_fate(int mother, int age) {
+    /* Both parents have independent, possibly tragic or absent backgrounds. */
+    if (mother && pct(14)) return F_CHILDBIRTH;
+    if (!mother && pct(16)) return F_LEFT;
+    return rfate(age);
+}
+static int living_relative_caregiver(void) {
+    int candidates[FAM_MAX], count = 0;
+    for (int i = 0; i < nfam; i++) {
+        int kind = fam[i].kind;
+        if ((kind == KIN_SIBLING || kind == KIN_GRANDPARENT || kind == KIN_AUNT_UNCLE ||
+             kind == KIN_COUSIN || kind == KIN_OTHER) &&
+            fam[i].age >= 18 && fam[i].fate == F_ALIVE) candidates[count++] = i;
+    }
+    return count ? candidates[rnd(count)] : -1;
 }
 static void gen_family(void) {
     nfam = 0;
-    /* Parents have their own adult ages even when the hero starts at birth. */
+    hero_mother = hero_father = caregiver_idx = -1;
+    upbringing = UP_ORPHANAGE;
+    /* Parents have independent fates, including death in childbirth or leaving. */
     int pa = range(28, 52);
-    add_kin("Мать", pa, rfate(pa)); add_kin("Отец", pa + range(0, 6), rfate(pa));
+    hero_mother = add_kin_kind("Мать", pa, parent_fate(1, pa), KIN_MOTHER, -1, -1);
+    int fa = pa + range(0, 6);
+    hero_father = add_kin_kind("Отец", fa, parent_fate(0, fa), KIN_FATHER, -1, -1);
     int sib = rnd(4);
     for (int i = 0; i < sib; i++) {
         int a = imax(0, P.age + range(-2, 4));
-        add_kin(rnd(2) ? "Брат" : "Сестра", a, rfate(a) == 7 ? 0 : rfate(a));
+        add_kin_kind(rnd(2) ? "Брат" : "Сестра", a, rfate(a), KIN_SIBLING, hero_mother, hero_father);
     }
-    if (P.age >= 22 && pct(45)) add_kin("Супруг(а)", P.age + range(-4, 4), rfate(P.age) == 7 ? 0 : rfate(P.age));
+    /* Each side of the family gets a pair of grandparents. Their links make
+     * a real ancestor tree rather than a flat list of random names. */
+    if (pct(65)) {
+        for (int side = 0; side < 2; side++) {
+            int parent = side ? hero_father : hero_mother;
+            int age1 = range(58, 78), age2 = range(58, 78);
+            int gp1 = add_kin_kind("Бабушка", age1, rfate(age1), KIN_GRANDPARENT, -1, -1);
+            int gp2 = add_kin_kind("Дед", age2, rfate(age2), KIN_GRANDPARENT, -1, -1);
+            if (parent >= 0 && gp1 >= 0 && gp2 >= 0) {
+                fam[parent].parent = gp1;
+                fam[parent].parent2 = gp2;
+            }
+        }
+    }
+    int aunts[FAM_MAX], na = 0;
+    if (pct(60)) {
+        int count = range(1, 3);
+        for (int j = 0; j < count; j++) {
+            int parent = rnd(2) ? hero_father : hero_mother;
+            int age = range(25, 55);
+            int gp1 = parent >= 0 ? fam[parent].parent : -1;
+            int gp2 = parent >= 0 ? fam[parent].parent2 : -1;
+            int idx = add_kin_kind(rnd(2) ? "Тётя" : "Дядя", age, rfate(age), KIN_AUNT_UNCLE, gp1, gp2);
+            if (idx >= 0) aunts[na++] = idx;
+        }
+    }
+    if (na && pct(45)) {
+        int count = rnd(4);
+        for (int j = 0; j < count; j++) {
+            int parent = aunts[rnd(na)];
+            int age = imax(0, P.age + range(-2, 8));
+            add_kin_kind(rnd(2) ? "Двоюродная сестра" : "Двоюродный брат", age, rfate(age), KIN_COUSIN, parent, -1);
+        }
+    }
+    if (P.age >= 22 && pct(45)) add_kin("Супруг(а)", P.age + range(-4, 4), rfate(P.age));
     if (P.age >= 24 && pct(40)) {
         int n = range(1, 3);
-        for (int i = 0; i < n; i++) add_kin(rnd(2) ? "Сын" : "Дочь", range(1, imin(16, P.age - 17)), rfate(10) == 7 ? 0 : rfate(10));
+        for (int i = 0; i < n; i++)
+            add_kin_kind(rnd(2) ? "Сын" : "Дочь", range(1, imin(16, P.age - 17)), rfate(10), KIN_OTHER, -1, -1);
     }
-    kin_idx = -1; int cand[10], nc = 0;
+    /* A living parent raises the child. Otherwise an adult relative or an orphanage does. */
+    int mother_alive = hero_mother >= 0 && fam[hero_mother].fate == F_ALIVE;
+    int father_alive = hero_father >= 0 && fam[hero_father].fate == F_ALIVE;
+    if (mother_alive || father_alive) {
+        upbringing = UP_PARENTS;
+        caregiver_idx = mother_alive ? hero_mother : hero_father;
+    } else {
+        caregiver_idx = living_relative_caregiver();
+        upbringing = caregiver_idx >= 0 ? UP_RELATIVES : UP_ORPHANAGE;
+    }
+    kin_idx = -1; int cand[FAM_MAX], nc = 0;
     for (int i = 0; i < nfam; i++) {
-        if (fam[i].fate == 1 && pct(50)) P.tr |= 1u << TR_SURV;
-        if (fam[i].fate == 0 || fam[i].fate == 4) cand[nc++] = i;
+        if (fam[i].fate == F_PLAGUE && pct(50)) P.tr |= 1u << TR_SURV;
+        if (fam[i].fate == F_ALIVE || fam[i].fate == F_MISSING) cand[nc++] = i;
     }
     if (nc) kin_idx = cand[rnd(nc)];
 }
 static void roll_char(void) {
     memset(&P, 0, sizeof P); memset(pr, 0, sizeof pr);
-    ticks = 0; dead = 0; victory = 0;
+    ticks = 0; dead = 0; victory = 0; kin_done = 0;
     gen_name(P.name); P.race = rnd(6); P.origin = rnd((int)(sizeof ORG / sizeof ORG[0])); P.age = 0;
     for (int i = 0; i < 6; i++) {
         int d[4], mn = 7, sum = 0; for (int k = 0; k < 4; k++) { d[k] = dice(1, 6); sum += d[k]; if (d[k] < mn) mn = d[k]; }
@@ -1100,10 +1209,19 @@ static void roll_char(void) {
     if (has(TR_LONG_LIFE)) P.life_total += 12;
     if (has(TR_SHORT_LIFE)) P.life_total -= 12;
     if (P.life_total < 40) P.life_total = 40;
-    P.life_mod = 0; P.next_milestone = CHILDHOOD_AGE;
+    P.life_mod = 0; P.next_milestone = INFANT_AGE;
     gen_family();
 }
 static int sheet_page, sheet_gen;
+static const char *fate_text(int fate, int short_form) {
+    int count = (int)(sizeof FATE / sizeof FATE[0]);
+    if (fate < 0 || fate >= count) return "неизвестно";
+    return short_form ? FATE_SHORT[fate] : FATE[fate];
+}
+static void kin_sheet_line(char *b, size_t n, int i, int short_form) {
+    snprintf(b, n, "%.40s %.24s (%d): %.48s%s", fam[i].rel, fam[i].name, fam[i].age,
+             fate_text(fam[i].fate, short_form), i == kin_idx ? "  <-- найти" : "");
+}
 static const char *RACE_COL[6] = {"\033[37m", "\033[92m", "\033[33m", "\033[93m", "\033[32m", "\033[95m"};
 
 /* Center text inside a column without padding it over the adjacent column. */
@@ -1117,9 +1235,11 @@ static void sheet_left(int top, int left, int width, int bottom) {
     for (int i = 0; i < PORTRAIT_ROWS; i++) {
         const char *line = PORTRAIT[P.race][i];
         if (!line) continue;
+        /* The stored rows already share a 32-column canvas. Do not center
+         * each row independently: that tears faces and horns apart. */
         int w = text_width(line);
         if (w > width) w = width;
-        if (w > 0) ui_at(top + i, left + (width - w) / 2, w, RACE_COL[P.race], line);
+        if (w > 0) ui_at(top + i, left, width, RACE_COL[P.race], line);
     }
     char b[128];
     int row = top + PORTRAIT_ROWS;
@@ -1155,8 +1275,11 @@ static void sheet_screen(void) {
             for (int i = 0; i < ND; i++) if (P.dis[i] > 0) { any = 1; printf("    ! %s - %s%s\n", DIS[i].n, DIS[i].d, P.dis[i] > 20000 ? " (хронический)" : ""); }
             if (!any) printf("    нет\n");
         } else {
-            printf("  Семья:\n");
-            for (int i = 0; i < nfam; i++) printf("    %s %s (%d): %s%s\n", fam[i].rel, fam[i].name, fam[i].age, FATE[fam[i].fate], i == kin_idx ? "  <-- вы надеетесь найти" : "");
+            printf("  Семья. Воспитание: %s.\n", upbringing_text());
+            for (int i = 0; i < nfam; i++) {
+                printf("    %.40s %.24s (%d): %.48s%s\n", fam[i].rel, fam[i].name, fam[i].age,
+                       fate_text(fam[i].fate, 0), i == kin_idx ? "  <-- вы надеетесь найти" : "");
+            }
         }
         printf("\n  %s\n", gen ? "[ПРОБЕЛ] дальше   [r] новый герой   [ENTER] начать" : "[ПРОБЕЛ] дальше   [любая другая клавиша] закрыть");
         fflush(stdout);
@@ -1243,11 +1366,19 @@ static void sheet_screen(void) {
         snprintf(b, sizeof b, "Зе %d Би %d Ст %d Др %d Тр %d", P.potion, P.bandage, P.arrow, P.wood, P.herb); ui_at(top + 17, rx, rw, "\033[37m", b);
     } else {
         ui_at(top, rx, rw, "\033[1;36m", "СЕМЬЯ");
-        for (int i = 0; i < nfam && i < 10; i++) {
-            snprintf(b, sizeof b, "%s %s (%d): %s%s", fam[i].rel, fam[i].name, fam[i].age, FATE_SHORT[fam[i].fate], i == kin_idx ? "  <-- найти" : "");
+        for (int i = 0; i < nfam && i < 8; i++) {
+            kin_sheet_line(b, sizeof b, i, 1);
             ui_at(top + 1 + i, rx, rw, i == kin_idx ? "\033[93m" : "\033[37m", b);
         }
         if (!nfam) ui_at(top + 1, rx, rw, "\033[90m", "нет");
+        else if (nfam > 8) {
+            if (gen) snprintf(b, sizeof b, "Ещё %d родственников.", nfam - 8);
+            else snprintf(b, sizeof b, "Ещё %d родственников — древо в Esc → Семейное древо.", nfam - 8);
+            ui_at(top + 9, rx, rw, "\033[90m", b);
+        }
+        snprintf(b, sizeof b, "Воспитание: %s.", upbringing == UP_PARENTS ? "родители" :
+                 upbringing == UP_RELATIVES ? "родственники" : "приют");
+        ui_at(top + 10, rx, rw, "\033[90m", b);
         ui_at(top + 12, rx, rw, "\033[1;36m", "ПУТЬ");
         if (quest && lair_i >= 0) {
             int dx = sites[lair_i].x - owx(), dy = sites[lair_i].y - owy();
@@ -1294,6 +1425,7 @@ static void dmg_ent(Ent *e, int d) {
     if (e->hp <= 0) kill_ent(e);
 }
 static void player_attack(Ent *e) {
+    if (infant_block("сражаться")) return;
     const MInfo *m = &MI[e->type];
     int pen = (has(TR_COWARD) && P.hp * 2 < P.mhp ? -2 : 0) + (P.dis[D_SHAKE] ? -3 : 0);
     int nat = rnd(20) + 1, roll = nat + P.sk[SK_MELEE] + md(P.st[ST_DEX]) + WP[P.wpn].hit + pen;
@@ -1402,7 +1534,7 @@ static void ow_events(void) {
          * to the secret lifespan all belong to the same event table. */
         switch (rnd(10)) {
             case 0: P.ration++; msg("Странствующий путник делится припасами."); break;
-            case 1: { int k = rnd(NSK); if (P.sk[k] < 8) { P.sk[k]++; msg("Опыт дороги улучшает навык: %s.", SKN[k]); } else msg("Вы вспоминаете старый урок."); break; }
+            case 1: { int k = learning_skill(); if (P.sk[k] < 8) { P.sk[k]++; msg("Опыт дороги улучшает навык: %s.", SKN[k]); } else msg("Вы вспоминаете старый урок."); break; }
             case 2: change_lifespan(2, "добрый знак на дороге"); break;
             case 3: change_lifespan(-2, "тяжёлая дорога"); break;
             case 4: P.xp += 12; msg("Старый камень хранит историю — вы чему-то учитесь."); break;
@@ -1412,7 +1544,7 @@ static void ow_events(void) {
             case 8: P.gold += range(3, 12); msg("Вы находите немного монет у старой дороги."); break;
             default:
                 if (P.age < CHILDHOOD_AGE) {
-                    int k = rnd(NSK); if (P.sk[k] < 8) { P.sk[k]++; msg("Детский опыт даёт новый навык: %s.", SKN[k]); }
+                    int k = learning_skill(); if (P.sk[k] < 8) { P.sk[k]++; msg("Детский опыт даёт новый навык: %s.", SKN[k]); }
                 } else { P.hp = imin(P.mhp, P.hp + 3); msg("Вы набираетесь сил после тяжёлого дня."); }
                 break;
         }
@@ -1474,12 +1606,18 @@ static int advance(int n) {
     if (!dead && lk == LK_OW && n >= 10) ow_events();
     return 0;
 }
+static int action_advance(int n) {
+    /* Ordinary actions cannot skip the infant years. T remains the explicit
+     * way to accelerate time and learn. */
+    if (early_child() && n > 1) n = 1;
+    return advance(n);
+}
 static void rest(void) {
     if (danger_near()) { msg("Нельзя отдыхать рядом с врагами."); return; }
     /* A short breather, not sleep and not a skipped night. */
     msg("Вы кратко переводите дух...");
     P.energy = imin(ENMAX, P.energy + 120);
-    advance(1);
+    action_advance(1);
 }
 static void change_lifespan(int delta, const char *reason) {
     P.life_mod += delta;
@@ -1498,7 +1636,7 @@ static void accelerate_years(int years, int learn) {
     int learned = 0;
     for (int y = 0; y < target && !dead; y++) {
         if (learn && P.age < CHILDHOOD_AGE) {
-            int k = rnd(NSK), chance = 25 + P.st[ST_INT] * 3 + P.age * 2;
+            int k = learning_skill(), chance = 25 + P.st[ST_INT] * 3 + P.age * 2;
             if (P.sk[k] < 8 && pct(chance)) { P.sk[k]++; learned++; msg("За год учёбы навык «%s» повышен.", SKN[k]); }
         }
         /* Survival is simulated, but monsters do not get free turns while
@@ -1518,10 +1656,12 @@ static void time_screen(void) {
     printf("\033[1;93mУСКОРЕНИЕ ВРЕМЕНИ\033[0m\n\n");
     printf("  Тебе %d лет. %s.\n", P.age, age_stage());
     printf("  1 час игры = 1 год жизни. Точный срок жизни неизвестен.\n");
-    printf("  Ускорение не отменяет голод, жажду и болезни.\n\n");
+    printf("  Ускорение не отменяет голод, жажду и болезни.\n");
+    if (early_child()) printf("  Вы пока ползёте: доступно только прямое движение и простое обучение.\n");
+    printf("\n");
     int young = P.age < CHILDHOOD_AGE;
     const char *labels[4];
-    labels[0] = young ? "Учиться 1 год" : "Пропустить 1 год";
+    labels[0] = early_child() ? "Ползти и учиться 1 год" : young ? "Учиться 1 год" : "Пропустить 1 год";
     labels[1] = "Пропустить 5 лет";
     labels[2] = young ? "Учиться до 16 лет" : P.age < 30 ? "Пропустить до 30 лет" : "Пропустить 10 лет";
     labels[3] = "Назад";
@@ -1552,7 +1692,7 @@ static void time_menu(void) {
 }
 static void eat(void) {
     if (!P.ration) { msg("У вас нет припасов."); return; }
-    P.ration--; P.food = imin(FOODMAX, P.food + 400); msg("Вы съедаете порцию припасов."); advance(lk == LK_OW ? 10 : 1);
+    P.ration--; P.food = imin(FOODMAX, P.food + 400); msg("Вы съедаете порцию припасов."); action_advance(lk == LK_OW ? 10 : 1);
 }
 static int near_tile(int t) {
     for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
@@ -1569,14 +1709,15 @@ static void drink(void) {
         if (swamp && pct(30)) infect(D_FEVER);
     } else if (P.flask) { P.flask--; P.water = imin(WATERMAX, P.water + 400); msg("Вы пьете из фляги."); }
     else { msg("Пить нечего. Найдите воду или колодец."); return; }
-    advance(lk == LK_OW ? 10 : 1);
+    action_advance(lk == LK_OW ? 10 : 1);
 }
 static void forage(void) {
+    if (infant_block("искать ресурсы")) return;
     if (lk == LK_TOWN || lk == LK_DUNG) { msg("Здесь нечего собирать."); return; }
     if (danger_near()) { msg("Не с врагами рядом!"); return; }
     int t = ow.t[owy()][owx()], was = lk;
     msg("Вы обыскиваете местность...");
-    advance(20); if (dead || lk != was) return;
+    action_advance(20); if (dead || lk != was) return;
     int ch = 30 + P.sk[SK_SURV] * 8 + (has(TR_HERB) ? 15 : 0) + ((t == T_FOREST || t == T_SWAMP) ? 15 : 0) - ((t == T_DESERT || t == T_SNOW || t == T_MOUNT) ? 20 : 0);
     if (pct(ch)) {
         int r = rnd(10);
@@ -1602,6 +1743,7 @@ static void loot_chest(void) {
 /* ================= ABILITIES / ITEMS ================= */
 static int prompt(const char *s) { msg("%s", s); screen_redraw = draw; draw(); return getkey(); }
 static void ability(void) {
+    if (infant_block("использовать способности")) return;
     if (!P.nab) { msg("Вы не знаете способностей."); return; }
     char b[160]; snprintf(b, sizeof b, "Способность: 1) %s (%d)%s%s%s", AB[P.ab[0]].n, AB[P.ab[0]].cost,
         P.nab > 1 ? "  2) " : "", P.nab > 1 ? AB[P.ab[1]].n : "", "  ?");
@@ -1611,7 +1753,7 @@ static void ability(void) {
     if (P.mp < AB[a].cost) { msg("Не хватает маны."); return; }
     int mg = md(P.st[ST_INT]) + P.sk[SK_MAGIC];
     Ent *t;
-    if (P.sk[SK_MAGIC] == 0 && pct(10)) { P.mp -= AB[a].cost; msg("Заклинание рассеивается."); advance(1); return; }
+    if (P.sk[SK_MAGIC] == 0 && pct(10)) { P.mp -= AB[a].cost; msg("Заклинание рассеивается."); action_advance(1); return; }
     switch (a) {
     case A_FIRE:
         if (!(t = nearest_hostile(7))) { msg("Нет цели в поле зрения."); return; }
@@ -1651,9 +1793,10 @@ static void ability(void) {
         prac(SK_MAGIC); break;
     }
     }
-    advance(lk == LK_OW ? 10 : 1);
+    action_advance(lk == LK_OW ? 10 : 1);
 }
 static void fire_arrow(void) {
+    if (infant_block("стрелять из лука")) return;
     if (!P.arrow) { msg("Нет стрел."); return; }
     Ent *t = nearest_hostile(8); if (!t) { msg("Нет цели в поле зрения."); return; }
     P.arrow--;
@@ -1662,7 +1805,7 @@ static void fire_arrow(void) {
         int d = dice(1, 6) + P.sk[SK_ARCH] / 2 + md(P.st[ST_DEX]) / 2 + 1; if (d < 1) d = 1;
         msg("Ваша стрела попадает: %s, урон %d.", t->name, d); prac(SK_ARCH); dmg_ent(t, d);
     } else msg("Ваша стрела не попадает: %s.", t->name);
-    advance(1);
+    action_advance(1);
 }
 static void use_menu(void) {
     int k = prompt("Использовать: 1) зелье  2) бинт  3) трава  4) стрелы (2 дерева)");
@@ -1679,10 +1822,11 @@ static void use_menu(void) {
         else if (pct(40 + P.sk[SK_MED] * 12)) { P.dis[d] = 0; msg("Трава изгоняет болезнь: %s!", DIS[d].n); prac(SK_MED); }
         else { P.dis[d] = imax(1, P.dis[d] / 2); msg("Трава немного облегчает: %s.", DIS[d].n); }
     } else if (k == '4') {
+        if (infant_block("делать стрелы")) return;
         if (P.wood < 2) { msg("Нужно 2 дерева."); return; }
         P.wood -= 2; int a = 4 + P.sk[SK_CRAFT] * 2 + rnd(3); P.arrow += a; msg("Вы делаете %d стрел.", a); prac(SK_CRAFT);
     } else return;
-    advance(lk == LK_OW ? 10 : 1);
+    action_advance(lk == LK_OW ? 10 : 1);
 }
 static void inventory_screen(void) {
     page();
@@ -1760,6 +1904,7 @@ static void talk_show_detail(void) {
     talk_screen(); wait_key(); dialogue_detail[0] = 0;
 }
 static void talk(Ent *e) {
+    if (infant_block("разговаривать")) { screen_redraw = draw; return; }
     dialogue_ent = e; dialogue_detail[0] = 0; screen_redraw = talk_screen;
     for (;;) {
         talk_screen(); int k = wait_key();
@@ -1804,7 +1949,7 @@ static void talk(Ent *e) {
             if (k == '1' && P.gold >= price(8)) { P.gold -= price(8); P.food = FOODMAX; P.water = WATERMAX; }
             else if (k == '1') snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
             else if (k == '2' && P.gold >= price(10)) {
-                P.gold -= price(10); P.energy = imin(ENMAX, P.energy + 350); advance(1);
+                P.gold -= price(10); P.energy = imin(ENMAX, P.energy + 350); action_advance(1);
                 snprintf(dialogue_detail, sizeof dialogue_detail, "Вы просто передохнули у очага. Время идёт обычным ходом.");
             } else if (k == '2') snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
             else if (k == '3') rumor();
@@ -1818,7 +1963,7 @@ static void talk(Ent *e) {
             } else if (k == '2') rumor();
             else if (k == '3') {
                 if (P.age < CHILDHOOD_AGE) {
-                    int s = rnd(NSK); if (P.sk[s] < 8) P.sk[s]++;
+                    int s = learning_skill(); if (P.sk[s] < 8) P.sk[s]++;
                     snprintf(dialogue_detail, sizeof dialogue_detail, "\"Не бойся учиться. Даже один год в детстве может изменить ваш путь.\"\n  Навык «%s» повышен.", SKN[s]);
                 } else snprintf(dialogue_detail, sizeof dialogue_detail, "\"Жизнь не измеряется только годами. Выбирайте то, что останется после них.\"");
             }
@@ -1843,7 +1988,7 @@ static void talk(Ent *e) {
         case R_CHILD:
             if (k == '1') {
                 if (P.age < CHILDHOOD_AGE) {
-                    int s = rnd(NSK); if (P.sk[s] < 8) P.sk[s]++;
+                    int s = learning_skill(); if (P.sk[s] < 8) P.sk[s]++;
                     snprintf(dialogue_detail, sizeof dialogue_detail, "\"Смотри, слушай и пробуй! Вот что я знаю: навык «%s» стал лучше.\"", SKN[s]);
                 } else snprintf(dialogue_detail, sizeof dialogue_detail, "\"Ты уже взрослый. Но учиться никогда не поздно.\"");
             } else if (k == '2') {
@@ -1896,6 +2041,7 @@ static void talk(Ent *e) {
     }
 }
 static void talk_adj(void) {
+    if (infant_block("разговаривать")) return;
     /* Trees are transparent for conversation. Walls still block it, but a
      * resident behind a tree or a short garden path can always be reached. */
     for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++) {
@@ -2036,7 +2182,7 @@ void draw(void) {
 static void shrine(void) {
     switch (rnd(6)) {
         case 0: P.hp = P.mhp; P.mp = P.mmp; msg("Алтарь наполняет вас силой."); break;
-        case 1: { int k = rnd(NSK); if (P.sk[k] < 8) P.sk[k]++; msg("Алтарь оставляет в вас урок: %s +1.", SKN[k]); break; }
+        case 1: { int k = learning_skill(); if (P.sk[k] < 8) P.sk[k]++; msg("Алтарь оставляет в вас урок: %s +1.", SKN[k]); break; }
         case 2: P.gold += 25; P.ration++; msg("Алтарь одаривает путника золотом и припасами."); break;
         case 3: change_lifespan(4, "алтарь дарит надежду"); break;
         case 4: change_lifespan(-3, "алтарь требует жертвы"); break;
@@ -2044,33 +2190,41 @@ static void shrine(void) {
     }
 }
 static void mv(int dx, int dy) {
-    if (P.dis[D_MOON] && pct(20)) { dx = range(-1, 1); dy = range(-1, 1); msg("Вы спотыкаетесь."); }
+    int infant = early_child();
+    if (!infant && P.dis[D_MOON] && pct(20)) { dx = range(-1, 1); dy = range(-1, 1); msg("Вы спотыкаетесь."); }
+    if (infant && dx && dy) { msg("Пока вы ползёте, двигайтесь только прямо."); return; }
     int nx = P.x + dx, ny = P.y + dy; Map *m = cur;
     if (nx < 0 || ny < 0 || nx >= m->w || ny >= m->h) {
-        if (lk == LK_WILD || lk == LK_TOWN) leave_local(); else msg("Здесь не пройти.");
+        if (!infant && (lk == LK_WILD || lk == LK_TOWN)) leave_local(); else msg("Здесь не пройти.");
         return;
     }
     int i = ent_at(nx, ny);
     if (i >= 0) {
-        if (E[i].hostile) { player_attack(&E[i]); advance(1); }
+        if (infant) { infant_block(E[i].hostile ? "сражаться" : "разговаривать"); return; }
+        if (E[i].hostile) { player_attack(&E[i]); action_advance(1); }
         else talk(&E[i]);
         return;
     }
     int t = m->t[ny][nx];
     if (!TI[t].pass) { msg(t == T_WATER ? "Глубокая вода преграждает путь." : "Путь прегражден: %s.", TI[t].name); return; }
-    if (t == T_SHRINE) { m->t[ny][nx] = T_GRASS; shrine(); }
+    if (infant && (t == T_SHRINE || t == T_CHEST || t == T_UP || t == T_DOWN)) {
+        infant_block("взаимодействовать с этим объектом"); return;
+    }
+    if (!infant && t == T_SHRINE) { m->t[ny][nx] = T_GRASS; shrine(); }
     P.x = nx; P.y = ny;
+    if (infant) msg("Вы ползёте по земле.");
     if (lk == LK_OW) {
-        if (t == T_MOUNT) { P.energy = imax(0, P.energy - 15); }
-        if (t == T_SWAMP && pct(4 * (1 + has(TR_SICK) * 2))) infect(D_FEVER);
-        int s = sg[ny][nx]; if (s) { sites[s - 1].known = 1; msg("Вы дошли: %s. Нажмите r, чтобы войти.", sites[s - 1].name); }
-        advance(TI[t].cost);
+        if (!infant && t == T_MOUNT) { P.energy = imax(0, P.energy - 15); }
+        if (!infant && t == T_SWAMP && pct(4 * (1 + has(TR_SICK) * 2))) infect(D_FEVER);
+        int s = sg[ny][nx]; if (s) { sites[s - 1].known = 1; if (!infant) msg("Вы дошли: %s. Нажмите r, чтобы войти.", sites[s - 1].name); }
+        action_advance(TI[t].cost);
     } else {
-        if (t == T_CHEST) { loot_chest(); m->t[ny][nx] = T_FLOOR; }
-        advance(1);
+        if (!infant && t == T_CHEST) { loot_chest(); m->t[ny][nx] = T_FLOOR; }
+        action_advance(1);
     }
 }
 static void stairs(int down) {
+    if (infant_block("спускаться или подниматься по лестнице")) return;
     if (down) {
         if (lk == LK_OW) { int s = sg[P.y][P.x]; if (s) enter_site(s - 1); else msg("Здесь некуда войти."); }
         else if (lk == LK_DUNG && cur->t[P.y][P.x] == T_DOWN) { cdepth++; gen_dungeon(csite, cdepth, 0); msg("Вы спускаетесь на этаж %d.", cdepth); }
@@ -2100,16 +2254,151 @@ static void help_screen(void) {
            "  T время/учёба | c персонаж | v инвентарь\n"
            "  b помощь | Esc меню | Q выход\n\n"
            "  Старые псевдонимы: . ждать, >/< лестницы, U предметы, i вещи, ? помощь.\n"
-           "  T: один час = один год. В детстве доступно обучение; в любом\n"
-           "  возрасте время можно пропустить. Еда, вода и болезни остаются.\n"
+           "  T: один час = один год. До 3 лет можно ползти по четырём\n"
+           "  сторонам света и учиться\n"
+           "  простым навыкам; бой, магия и продвинутые действия запрещены.\n"
+           "  Еда, вода, отдых и ускорение времени остаются доступны.\n"
            "  Подсказки панели можно отключить в настройках.\n"
-           "  В меню: стрелки или w/s - выбор, Enter - подтвердить; 1-4 - пункты.\n\n"
+           "  Esc -> Семейное древо показывает вашу семью и предков.\n"
+           "  В меню: стрелки или w/s - выбор, Enter - подтвердить; 1-5 - пункты паузы.\n\n"
            "  Найдите старейшину и победите босса в логове X.\n"
            "  [любая клавиша / Esc - назад]\n");
     fflush(stdout);
 }
 static void help(void) {
     void (*prev)(void) = screen_redraw; screen_redraw = help_screen; help_screen(); wait_key(); screen_redraw = prev;
+}
+
+/* ================= FAMILY TREE ================= */
+#define TREE_MAX_LINES (FAM_MAX * 4 + 24)
+static char tree_lines[TREE_MAX_LINES][512];
+static int tree_nlines = -1, tree_top;
+
+static void tree_add_line(const char *fmt, ...) {
+    if (tree_nlines < 0 || tree_nlines >= TREE_MAX_LINES) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(tree_lines[tree_nlines], sizeof tree_lines[tree_nlines], fmt, ap);
+    va_end(ap);
+    tree_nlines++;
+}
+static void tree_kin_description(char *b, size_t n, int i) {
+    snprintf(b, n, "%.40s %.24s (%d): %.48s", fam[i].rel, fam[i].name, fam[i].age,
+             fate_text(fam[i].fate, 0));
+}
+static void tree_add_ancestors(int idx, int depth, int last, unsigned *seen) {
+    if (idx < 0 || idx >= nfam || seen[idx]) return;
+    seen[idx] = 1;
+    char indent[128] = {0}, description[192], line[512];
+    for (int d = 0; d < depth && (int)strlen(indent) < 100; d++) strcat(indent, "  ");
+    tree_kin_description(description, sizeof description, idx);
+    snprintf(line, sizeof line, "%s%s%s", indent, last ? "└─ " : "├─ ", description);
+    tree_add_line("%s", line);
+    int parents[2] = {fam[idx].parent, fam[idx].parent2}, count = 0;
+    for (int j = 0; j < 2; j++) {
+        int p = parents[j];
+        if (p < 0 || p >= nfam || seen[p]) continue;
+        int duplicate = 0;
+        for (int k = 0; k < count; k++) if (parents[k] == p) duplicate = 1;
+        if (!duplicate) parents[count++] = p;
+    }
+    for (int j = 0; j < count; j++) tree_add_ancestors(parents[j], depth + 1, j == count - 1, seen);
+}
+static void build_family_tree(void) {
+    tree_nlines = 0;
+    unsigned seen[FAM_MAX] = {0};
+    tree_add_line("● %s — герой (%d лет, %s)", P.name, P.age, age_stage());
+    tree_add_line("  Родители и предки:");
+    int parents[2] = {hero_mother, hero_father}, count = 0;
+    for (int j = 0; j < 2; j++) {
+        if (parents[j] >= 0 && parents[j] < nfam && !seen[parents[j]]) parents[count++] = parents[j];
+    }
+    for (int j = 0; j < count; j++) tree_add_ancestors(parents[j], 1, j == count - 1, seen);
+    tree_add_line("  Братья, сёстры и другие родственники:");
+    int remaining = 0;
+    for (int i = 0; i < nfam; i++) if (!seen[i]) remaining++;
+    if (!remaining) tree_add_line("    других родственников нет");
+    int shown = 0;
+    for (int i = 0; i < nfam; i++) {
+        if (seen[i]) continue;
+        shown++;
+        tree_add_ancestors(i, 1, shown == remaining, seen);
+    }
+}
+static const char *upbringing_text(void) {
+    if (upbringing == UP_PARENTS) return "родители";
+    if (upbringing == UP_RELATIVES) return "другие родственники";
+    return "приют";
+}
+static int tree_visible_rows(void) {
+    if (term_cols >= 64 && term_rows >= 22) {
+        int fh = imin(term_rows - 2, 26);
+        return fh > 6 ? fh - 6 : 1;
+    }
+    int rows = term_rows - 5;
+    return rows > 0 ? rows : 1;
+}
+static void family_tree_screen(void) {
+    if (tree_nlines < 0) build_family_tree();
+    int visible = tree_visible_rows();
+    int max_top = tree_nlines - visible;
+    if (max_top < 0) max_top = 0;
+    if (tree_top > max_top) tree_top = max_top;
+    if (tree_top < 0) tree_top = 0;
+    page();
+    if (term_cols < 64 || term_rows < 22) {
+        printf("\033[1;93mСЕМЕЙНОЕ ДРЕВО\033[0m\n");
+        printf("Герой: %s, %d лет. Воспитание: %s.\n", P.name, P.age, upbringing_text());
+        printf("Ветви показывают родителей и других родственников.\n");
+        for (int i = 0; i < visible && tree_top + i < tree_nlines; i++)
+            printf("%s\n", fit(tree_lines[tree_top + i], term_cols, 0));
+        printf("\nEsc / q — назад, стрелы — прокрутка, PgUp/PgDn — страница.\n");
+        fflush(stdout);
+        return;
+    }
+    int fw = imin(term_cols - 4, 90), fh = imin(term_rows - 2, 26);
+    int fx = (term_cols - fw) / 2 + 1, fy = (term_rows - fh) / 2 + 1;
+    ui_frame();
+    sheet_center(fy + 1, fx + 2, fw - 4, "\033[1;93m", "СЕМЕЙНОЕ ДРЕВО");
+    char summary[256];
+    snprintf(summary, sizeof summary, "%s, %d лет  |  Воспитание: %s  |  Родственников: %d",
+             P.name, P.age, upbringing_text(), nfam);
+    ui_at(fy + 2, fx + 2, fw - 4, "\033[90m", summary);
+    ui_at(fy + 3, fx + 2, fw - 4, "\033[90m", "├─ / └─ — связи семьи; возраст и судьба указаны у каждого");
+    int start = fy + 4, bottom = fy + fh - 3;
+    visible = bottom - start + 1;
+    if (visible < 1) visible = 1;
+    max_top = tree_nlines - visible;
+    if (max_top < 0) max_top = 0;
+    if (tree_top > max_top) tree_top = max_top;
+    for (int i = 0; i < visible && tree_top + i < tree_nlines; i++)
+        ui_at(start + i, fx + 2, fw - 4, "\033[37m", tree_lines[tree_top + i]);
+    char footer[128];
+    int page_count = tree_nlines ? (tree_nlines + visible - 1) / visible : 1;
+    int current_page = tree_top >= max_top ? page_count : tree_top / visible + 1;
+    if (current_page < 1) current_page = 1;
+    snprintf(footer, sizeof footer, "стр. %d/%d  |  Esc / q — назад  |  ↑/↓ и PgUp/PgDn — прокрутка",
+             current_page, page_count);
+    sheet_center(fy + fh - 2, fx + 2, fw - 4, "\033[90m", footer);
+    fflush(stdout);
+}
+static void family_tree_menu(void) {
+    void (*prev)(void) = screen_redraw;
+    tree_top = 0; build_family_tree(); screen_redraw = family_tree_screen; family_tree_screen();
+    for (;;) {
+        int k = wait_key(); if (g_quit) break;
+        int visible = tree_visible_rows(), max_top = tree_nlines - visible;
+        if (max_top < 0) max_top = 0;
+        if (k == 27 || k == '0' || k == 'q' || k == 'Q') break;
+        else if (k == KEY_DOWN || k == 'j' || k == 's') tree_top = imin(max_top, tree_top + 1);
+        else if (k == KEY_UP || k == 'k' || k == 'w') tree_top = imax(0, tree_top - 1);
+        else if (k == KEY_PGDN || k == ' ') tree_top = imin(max_top, tree_top + visible);
+        else if (k == KEY_PGUP) tree_top = imax(0, tree_top - visible);
+        else if (k == KEY_HOME) tree_top = 0;
+        else if (k == KEY_END) tree_top = max_top;
+        family_tree_screen();
+    }
+    screen_redraw = prev;
 }
 
 /* ================= MENUS ================= */
@@ -2154,7 +2443,7 @@ static void menu_screen(void) {
         while (len > lead && castle_art[i][len - 1] == ' ') len--;
         if (len > lead) { art_w = imax(art_w, len); art_min = imin(art_min, lead); }
     }
-    int content = (art ? art_h + 2 : 0) + 9;
+    int content = (art ? art_h + 2 : 0) + (menu_paused ? 10 : 9);
     int row = (term_rows - content) / 2 + 1; if (row < (art ? 3 : 1)) row = art ? 3 : 1;
     if (art) {
         int x = (term_cols - (art_w - art_min)) / 2 + 1 - art_min; if (x < 1) x = 1;
@@ -2165,14 +2454,17 @@ static void menu_screen(void) {
     { char ver[32]; snprintf(ver, sizeof ver, "v%s", GAME_VERSION); ui_center(row++, 0, "\033[90m", ver); }
     ui_center(row++, 0, "\033[36m", menu_paused ? "Пауза - мир подождет." : "Падшие королевства. Серая чума. Древнее зло.");
     if (term_rows >= 26) row++;
-    const char *labels[] = {menu_paused ? "Продолжить" : "Новая игра", "Настройки", "Управление", "Выход"};
-    for (int i = 0; i < 4; i++) {
+    const char *paused_labels[] = {"Продолжить", "Семейное древо", "Настройки", "Управление", "Выход"};
+    const char *new_labels[] = {"Новая игра", "Настройки", "Управление", "Выход"};
+    const char **labels = menu_paused ? paused_labels : new_labels;
+    int label_count = menu_paused ? 5 : 4;
+    for (int i = 0; i < label_count; i++) {
         char b[96]; snprintf(b, sizeof b, "%s %d. %s %s", i == menu_sel ? ">" : " ", i + 1, labels[i], i == menu_sel ? "<" : " ");
         ui_center_box(row + i, 28, i == menu_sel ? "\033[1;97;44m" : "\033[37m", b);
     }
-    row += 4;
+    row += label_count;
     if (term_rows >= 26) row++;
-    if (term_rows >= 18) ui_center(row, 0, "\033[90m", menu_paused ? "Стрелки / w/s: выбор   Enter: выбрать   Esc: продолжить" : "Стрелки / w/s / 1-4: выбор   Enter: выбрать   Esc: выход");
+    if (term_rows >= 18) ui_center(row, 0, "\033[90m", menu_paused ? "Стрелки / w/s / 1-5: выбор   Enter: выбрать   Esc: продолжить" : "Стрелки / w/s / 1-4: выбор   Enter: выбрать   Esc: выход");
     if (term_rows == 25 || term_rows >= 27) ui_center(row + 1, 0, "\033[90m", "Игра автоматически подстраивается под размер терминала.");
     fflush(stdout);
 }
@@ -2218,20 +2510,28 @@ static void settings_menu(void) {
     screen_redraw = prev;
 }
 static int main_menu(int paused) {
+    int count = paused ? 5 : 4;
     menu_paused = paused; menu_sel = 0; screen_redraw = menu_screen; menu_screen();
     for (;;) {
         int k = wait_key(); if (g_quit) return 0;
-        if (k == KEY_UP || k == 'k' || k == 'w' || k == '8') menu_sel = (menu_sel + 3) % 4;
-        else if (k == KEY_DOWN || k == 'j' || k == 's') menu_sel = (menu_sel + 1) % 4;
+        if (k == KEY_UP || k == 'k' || k == 'w' || k == '8') menu_sel = (menu_sel + count - 1) % count;
+        else if (k == KEY_DOWN || k == 'j' || k == 's') menu_sel = (menu_sel + 1) % count;
         else if (k == KEY_HOME) menu_sel = 0;
-        else if (k == KEY_END) menu_sel = 3;
-        else if (k >= '1' && k <= '4') menu_sel = k - '1';
+        else if (k == KEY_END) menu_sel = count - 1;
+        else if (k >= '1' && k <= '1' + count - 1) menu_sel = k - '1';
         else if (k == 27) { if (paused) return 1; return 0; }
-        if (k == '\r' || k == '\n' || k == ' ' || (k >= '1' && k <= '4')) {
+        if (k == '\r' || k == '\n' || k == ' ' || (k >= '1' && k <= '1' + count - 1)) {
             if (menu_sel == 0) return 1;
-            if (menu_sel == 1) settings_menu();
-            if (menu_sel == 2) help();
-            if (menu_sel == 3) return 0;
+            if (paused) {
+                if (menu_sel == 1) family_tree_menu();
+                else if (menu_sel == 2) settings_menu();
+                else if (menu_sel == 3) help();
+                else if (menu_sel == 4) return 0;
+            } else {
+                if (menu_sel == 1) settings_menu();
+                else if (menu_sel == 2) help();
+                else if (menu_sel == 3) return 0;
+            }
         }
         menu_screen();
     }
@@ -2244,14 +2544,14 @@ static void handle(int k) {
     case '8': case KEY_UP: mv(0, -1); break;
     case '9': case KEY_PGUP: mv(1, -1); break;
     case '4': case KEY_LEFT: mv(-1, 0); break;
-    case '5': case KEY_KP5: advance(lk == LK_OW ? 10 : 1); break; /* wait */
+    case '5': case KEY_KP5: action_advance(lk == LK_OW ? 10 : 1); break; /* wait */
     case '6': case KEY_RIGHT: mv(1, 0); break;
     case '1': case KEY_END: mv(-1, 1); break;
     case '2': case KEY_DOWN: mv(0, 1); break;
     case '3': case KEY_PGDN: mv(1, 1); break;
     /* Everything else is reachable with the left hand. Old punctuation,
      * U and i remain as aliases for players upgrading from the old build. */
-    case 's': case '.': case KEY_DEL: advance(lk == LK_OW ? 10 : 1); break; /* wait */
+    case 's': case '.': case KEY_DEL: action_advance(lk == LK_OW ? 10 : 1); break; /* wait */
     case 'z': rest(); break; case 'e': eat(); break; case 'q': drink(); break;
     case 'a': ability(); break; case 'f': fire_arrow(); break; case 'g': forage(); break;
     case 'T': time_menu(); break; /* accelerate childhood time / learn */
