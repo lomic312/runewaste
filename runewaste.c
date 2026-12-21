@@ -1,5 +1,5 @@
 /*
- * RUNEWASTE v1.1.0 - fantasy survival roguelike in the spirit of Cataclysm: DDA
+ * RUNEWASTE v2.0.0 - fantasy survival roguelike in the spirit of Cataclysm: DDA
  * C99 + x86-64 inline assembly (with portable fallbacks).
  * ASCII map and art; Russian UTF-8 interface. No external libraries.
  *
@@ -9,6 +9,8 @@
  *
  * v1.1.0: movement on the numpad (7/8/9, 4/5/6, 1/2/3), all other actions
  * under the left hand, and a character sheet with an ASCII race portrait.
+ * v2.0.0: childhood and hidden lifespan, accelerated time, accessible towns,
+ * configurable side-panel hints and a larger life-event content pack.
  */
 #define _GNU_SOURCE
 #include <stdio.h>
@@ -28,7 +30,10 @@
 
 typedef uint8_t u8; typedef uint32_t u32; typedef uint64_t u64;
 
-#define GAME_VERSION "1.1.0"
+#define GAME_VERSION "2.0.0"
+
+#define TICKS_PER_HOUR 60
+#define CHILDHOOD_AGE 16
 
 #define MW 160
 #define MH 80
@@ -113,7 +118,7 @@ static float fbm(float x, float y, u32 s) {
 typedef struct { char ch; u8 col, pass, opaque; int cost; const char *name; } TInfo;
 enum { T_WATER, T_PLAIN, T_FOREST, T_HILL, T_MOUNT, T_SWAMP, T_DESERT, T_SNOW,
        T_WALL, T_FLOOR, T_DOOR, T_UP, T_DOWN, T_CHEST, T_GRASS, T_TREE, T_ROCK,
-       T_WELL, T_SAND, T_SNOWG, T_BONES, T_COUNT };
+       T_WELL, T_SAND, T_SNOWG, T_BONES, T_SHRINE, T_TREE_PASS, T_COUNT };
 static const TInfo TI[T_COUNT] = {
     {'~',34,0,0,0,"глубокая вода"}, {'.',32,1,0,10,"равнина"}, {'T',92,1,0,12,"лес"},
     {'n',33,1,0,14,"холмы"}, {'^',97,1,1,25,"горы"}, {'"',36,1,0,14,"болото"},
@@ -121,7 +126,8 @@ static const TInfo TI[T_COUNT] = {
     {'#',37,0,1,1,"стена"}, {'.',37,1,0,1,"пол"}, {'+',33,1,0,1,"дверь"},
     {'<',97,1,0,1,"лестница вверх"}, {'>',97,1,0,1,"лестница вниз"}, {'$',93,1,0,1,"сундук"},
     {'"',32,1,0,1,"трава"}, {'T',32,0,0,1,"дерево"}, {'o',37,0,0,1,"валун"},
-    {'O',96,0,0,1,"колодец"}, {':',93,1,0,1,"песок"}, {',',97,1,0,1,"снег"}, {'%',37,1,0,1,"кости"}
+    {'O',96,0,0,1,"колодец"}, {':',93,1,0,1,"песок"}, {',',97,1,0,1,"снег"}, {'%',37,1,0,1,"кости"},
+    {'+',93,1,0,1,"алтарь"}, {'T',32,1,0,1,"дерево"}
 };
 
 enum { ST_STR, ST_DEX, ST_CON, ST_INT, ST_WIS, ST_CHA };
@@ -142,65 +148,106 @@ static const char *RACE_D[] = {
     "сильный и живучий, с тяжёлой рукой и добрым сердцем",
     "с рогами и хвостом, кровь его помнит древнюю магию"
 };
-/* ASCII portraits, one per race (index matches RACE). Each drawing is
- * centered in the character sheet's left column, so trailing spaces are
- * deliberately omitted. */
-static const char *PORTRAIT[6][8] = {
+/* A small racial longevity bias; the exact number remains hidden. */
+static const int RACE_LIFE[6] = {0, 12, 6, 0, 4, 8};
+/* Detailed ASCII portraits based on program-generated artwork.
+ * The generated portraits were refined into terminal-friendly contours;
+ * no runtime image files or external libraries are needed. */
+#define PORTRAIT_COLS 32
+#define PORTRAIT_ROWS 14
+static const char *PORTRAIT[6][PORTRAIT_ROWS] = {
     { /* Человек */
-        "      .-----.",
-        "     /       \\",
-        "    |  o   o  |",
-        "    |    ^    |",
-        "     \\  ---  /",
-        "      |     |",
-        "     /|     |\\",
-        "    /__|___|__\\" },
+        "         .------------.",
+        "       .'  ##########  '.",
+        "     /  ####  ____  ####  \\",
+        "   |  ###  /  o  o  \\  ###  |",
+        "   |  ### |    __    | ###  |",
+        "   |  ###  \\  /  \\  /  ###  |",
+        "   \\ ###   \\  --  /   ###  /",
+        "     '. ###  '----'  ### .'",
+        "       '- .####  ####.-'",
+        "         /   |    |   \\",
+        "        /____|____|____\\",
+        "       /  /      \\      \\",
+        "      /__/________\\______\\",
+        "     /____________________\\" },
     { /* Эльф */
-        "      .-----.",
-        "     /  /\\    \\",
-        "    <  o   o  >",
-        "     \\   ^   /",
-        "      \\  --- /",
-        "      |     |",
-        "     /|     |\\",
-        "    /__|___|__\\" },
+        "         .------------.",
+        "       .'  ##########  '.",
+        "     /  ###  ______  ###  \\",
+        "    /  ##  /  o  o  \\  ##  \\",
+        "    <  ## |    __    | ##  >",
+        "    <  ##  \\  /  \\  /  ##  >",
+        "    \\ ##   \\  --  /   ##  /",
+        "      '.##   '----'   ##.'",
+        "        '- .##    ##.-'",
+        "          /  |    |  \\",
+        "         /___|____|___\\",
+        "        /  /      \\    \\",
+        "       /__/________\\____\\",
+        "      /__________________\\" },
     { /* Дварф */
-        "    .-------.",
-        "   /  _____  \\",
-        "  |  o     o  |",
-        "  |     ___   |",
-        "   \\   \\___/  /",
-        "    |  | |  |",
-        "   /|  | |  |\\",
-        "  /__|_|_|__|\\" },
+        "          .----------.",
+        "       .'  ##########  '.",
+        "     /  ####  ____  ####  \\",
+        "   |  ###  /  o  o  \\  ###  |",
+        "   |  ### |    __    | ###  |",
+        "   |  ###  \\  /  \\  /  ###  |",
+        "    \\ ###  /------\\  ###  /",
+        "     '.### /######\\ ### .'",
+        "        '- .###||###.-'",
+        "          /  ##||##  \\",
+        "         /___##||##___\\",
+        "        /  ###||###    \\",
+        "       /___###||###_____\\",
+        "     /___________________\\" },
     { /* Полурослик */
-        "       .---.",
-        "      /  ~~  \\",
-        "     |  o o  |",
-        "     |   ^   |",
-        "      \\  --- /",
-        "      |     |",
-        "     /|     |\\",
-        "    /__|___|__\\" },
+        "           .--------.",
+        "         .'  ~~~~~~  '.",
+        "       /  ~~  ____  ~~  \\",
+        "     <  ~  /  o  o  \\  ~  >",
+        "     <  ~ |    __    | ~  >",
+        "     \\ ~  \\  /  \\  /  ~  /",
+        "       '.~   \\ -- /   ~.'",
+        "       '- .~  '--'  ~.-'",
+        "          /  |    |  \\",
+        "         /___|____|___\\",
+        "        /  /      \\    \\",
+        "       /__/________\\____\\",
+        "      /__________________\\",
+        "   /  [==]  /______\\  [==]  \\" },
     { /* Полуорк */
-        "    .-------.",
-        "   /  _   _  \\",
-        "  |  o     o  |",
-        "  |   \\___/   |",
-        "   \\  /   \\  /",
-        "    |     |",
-        "   /|     |\\",
-        "  /__|___|__\\" },
+        "         .------------.",
+        "       .'  ##########  '.",
+        "     /  ####  ____  ####  \\",
+        "    <  ##  /  o  o  \\  ##  >",
+        "    <  ## |   /\\/\\   | ##  >",
+        "    \\ ##  \\  \\__/  /  ##  /",
+        "      '.##  /V  V\\  ## .'",
+        "       '- .## /\\/\\ ##.-'",
+        "          /  ##||##  \\",
+        "         /___##||##___\\",
+        "        /  ###||###    \\",
+        "       /___###||###_____\\",
+        "     /___________________\\",
+        "    /   V        V        \\" },
     { /* Тифлинг */
-        "  \\   .---.   /",
-        "   \\ /     \\ /",
-        "   /  o   o  \\",
-        "  |     ^     |",
-        "   \\   ---   /",
-        "    |       |",
-        "   /|       |\\",
-        "  /__|_____|__\\" }
+        "        /\\            /\\",
+        "       /  \\  ______  /  \\",
+        "      /    \\/      \\/    \\",
+        "    <  ##  /  o  o  \\  ##  >",
+        "    <  ## |    __    | ##  >",
+        "    \\ ##  \\  /  \\  /  ##  /",
+        "     '.##   \\ -- /   ## .'",
+        "      '- .##  '--'  ##.-'",
+        "          /  |    |  \\",
+        "         /___|____|___\\",
+        "        /  /      \\    \\",
+        "       /__/________\\____\\",
+        "      /__________________\\",
+        "   /  ~      \\____/      ~  \\" },
 };
+
 static const struct { const char *n; int s[6]; const char *d; } ORG[] = {
     {"Батрак",{SK_SURV,2,SK_MELEE,1,SK_CRAFT,1},"работали на ферме, пока не пришла чума"},
     {"Изгнанный дворянин",{SK_SPEECH,2,SK_MELEE,1,SK_ARCH,1},"лишились титула после предательства родных"},
@@ -209,18 +256,22 @@ static const struct { const char *n; int s[6]; const char *d; } ORG[] = {
     {"Отчисленный маг",{SK_MAGIC,2,SK_SPEECH,1,SK_CRAFT,1},"были изгнаны из академии за запретные книги"},
     {"Контрабандист",{SK_STEALTH,2,SK_SPEECH,1,SK_ARCH,1},"провозили контрабанду через перевалы"},
     {"Сирота храма",{SK_MED,1,SK_MAGIC,1,SK_SURV,1},"выросли у молчаливых монахов мертвого бога"},
-    {"Браконьер",{SK_ARCH,2,SK_SURV,1,SK_STEALTH,1},"охотились в лесах лорда и ни разу не попались"}
+    {"Браконьер",{SK_ARCH,2,SK_SURV,1,SK_STEALTH,1},"охотились в лесах лорда и ни разу не попались"},
+    {"Ученик кузнеца",{SK_CRAFT,2,SK_MELEE,1,SK_SURV,1},"ковали оружие для гарнизона, пока тот не пал"},
+    {"Странствующий студент",{SK_MAGIC,1,SK_SPEECH,1,SK_SURV,1},"искали знания в заброшенных библиотеках"}
 };
-enum { TR_KEEN, TR_IRON, TR_QUICK, TR_ARCANE, TR_LUCKY, TR_THICK, TR_NIGHT, TR_HERB, TR_FAST, TR_SILVER, TR_SURV,
-       TR_FRAIL, TR_GLUT, TR_INSOM, TR_CLUMSY, TR_COWARD, TR_SICK, TR_NEAR, TR_CURSE, TR_DRY, NTR };
+enum { TR_KEEN, TR_IRON, TR_QUICK, TR_ARCANE, TR_LUCKY, TR_THICK, TR_ENDURANCE, TR_HERB, TR_FAST, TR_SILVER, TR_SURV, TR_LONG_LIFE,
+       TR_FRAIL, TR_GLUT, TR_FATIGUE, TR_CLUMSY, TR_COWARD, TR_SICK, TR_NEAR, TR_CURSE, TR_DRY, TR_SHORT_LIFE, NTR };
 static const struct { const char *n; int good; const char *d; } TRT[NTR] = {
     {"Острый глаз",1,"видите дальше"}, {"Железный желудок",1,"голод растет медленно"}, {"Проворство",1,"+2 ЛОВ"},
     {"Магическая кровь",1,"+6 маны"}, {"Удача",1,"иногда судьба отводит удар"}, {"Толстая кожа",1,"+1 к броне"},
-    {"Ночное зрение",1,"нет штрафа в темноте"}, {"Травник",1,"лучше находите ресурсы"}, {"Быстрое лечение",1,"быстрее восстанавливаетесь"},
+    {"Выносливость",1,"медленнее теряете силы"}, {"Травник",1,"лучше находите ресурсы"}, {"Быстрое лечение",1,"быстрее восстанавливаетесь"},
     {"Красноречие",1,"цены ниже"}, {"Выживший в чуме",1,"сопротивление болезням"},
-    {"Хрупкость",0,"-8 к макс. здоровью"}, {"Обжорство",0,"голод растет быстро"}, {"Бессонница",0,"плохо спите"},
+    {"Долгая жизнь",1,"судьба благосклоннее к вам"},
+    {"Хрупкость",0,"-8 к макс. здоровью"}, {"Обжорство",0,"голод растет быстро"}, {"Неравный ритм",0,"быстрее теряете силы"},
     {"Неуклюжесть",0,"-2 ЛОВ"}, {"Трусость",0,"слабы при ранении"}, {"Болезненность",0,"легко подхватываете болезни"},
-    {"Близорукость",0,"видите хуже вдаль"}, {"Проклятие",0,"неудачи преследуют вас"}, {"Сухое горло",0,"жажда растет быстро"}
+    {"Близорукость",0,"видите хуже вдаль"}, {"Проклятие",0,"неудачи преследуют вас"}, {"Сухое горло",0,"жажда растет быстро"},
+    {"Короткая нить",0,"судьба обрывается раньше"}
 };
 enum { D_FEVER, D_LUNG, D_ROT, D_MOON, D_WASTE, D_SHAKE, ND };
 static const struct { const char *n, *d; } DIS[ND] = {
@@ -228,11 +279,13 @@ static const struct { const char *n, *d; } DIS[ND] = {
     {"Кровавая гниль","нет естественного лечения"}, {"Лунное безумие","случайно спотыкаетесь"},
     {"Истощение","голод растет вдвое быстрее"}, {"Дрожь","-3 к попаданию"}
 };
-enum { A_FIRE, A_HEAL, A_SHADOW, A_BERSERK, A_NOVA, A_DRAIN, NAB };
+enum { A_FIRE, A_HEAL, A_SHADOW, A_BERSERK, A_NOVA, A_DRAIN, A_WARD, A_FEAR, A_MEND, NAB };
 static const struct { const char *n; int cost; const char *d; } AB[NAB] = {
     {"Огненная стрела",5,"2к6+ИНТ+Магия урона, дальность 7"}, {"Целебный свет",6,"лечит 2к6+МДР+Магия"},
     {"Теневой шаг",4,"скачок до 5 клеток"}, {"Ярость",3,"+3 к ближнему урону на 25 ходов"},
-    {"Ледяная волна",6,"1к8+ИНТ всем соседним врагам"}, {"Похищение жизни",5,"1к8+ИНТ, лечит вас на половину"}
+    {"Ледяная волна",6,"1к8+ИНТ всем соседним врагам"}, {"Похищение жизни",5,"1к8+ИНТ, лечит вас на половину"},
+    {"Щит предков",5,"половина входящего урона на 15 ходов"}, {"Страх",4,"отпугивает врагов в поле зрения"},
+    {"Исцеляющая руна",7,"лечит и снимает один недуг"}
 };
 static const struct { const char *n; int dn, ds, hit; } WP[] = {
     {"Кулаки",1,2,0}, {"Дубина",1,5,0}, {"Кинжал",1,4,2}, {"Короткий меч",1,6,1}, {"Копье",1,8,0},
@@ -245,21 +298,25 @@ static const struct { const char *n; int v; } ARM[] = {
 #define NARM 6
 static const char *FATE[] = {"жив и здоров","умер от Серой Чумы","убит разбойниками","пал в последней войне",
     "исчез в пустошах","отрекся от вас","гниет в подземелье","умер от старости"};
+static const char *FATE_SHORT[] = {"жив","чума","разбойники","война","пропал","отрёкся","подземелье","старость"};
 
 typedef struct { const char *n; char ch; u8 col; int hp, dn, ds, def, xp, lv; } MInfo;
-enum { M_RAT, M_WOLF, M_GOBLIN, M_BANDIT, M_SKEL, M_SPIDER, M_ORC, M_WRAITH, M_OGRE, M_TROLL, M_BASEN,
+enum { M_RAT, M_WOLF, M_GOBLIN, M_BANDIT, M_SKEL, M_SPIDER, M_ORC, M_WRAITH, M_OGRE, M_TROLL,
+       M_GHOUL, M_BASILISK, M_BOGWITCH, M_GIANT, M_BASEN,
        M_CHIEF = M_BASEN, M_DRAGON, M_LICH, M_HYDRA, M_NPC };
 static const MInfo MI[] = {
     {"гигантская крыса",'r',33,4,1,3,0,3,1}, {"волк",'w',37,9,1,6,1,6,1}, {"гоблин",'g',92,8,1,6,1,6,1},
     {"разбойник",'b',91,12,1,8,2,9,2}, {"скелет",'s',97,12,1,6,2,9,2}, {"гигантский паук",'S',35,14,1,8,1,12,3},
     {"орк",'o',32,20,1,10,2,14,3}, {"призрак",'W',96,18,2,6,3,20,5}, {"огр",'O',33,34,2,6,1,25,5},
     {"тролль",'Y',31,45,2,8,2,40,7},
+    {"гуль",'g',91,18,2,5,1,14,4}, {"базилиск",'B',92,22,1,7,2,18,5},
+    {"болотная ведьма",'W',35,16,1,6,1,16,4}, {"лесной гигант",'G',33,42,2,7,2,28,6},
     {"вождь огров",'O',95,50,2,8,3,60,99}, {"древний дракон",'D',91,100,2,8,4,200,99},
     {"лич",'L',95,80,2,6,4,200,99}, {"гидра",'H',92,110,2,8,3,200,99}, {"житель",'@',96,10,1,3,0,0,99}
 };
-enum { R_NONE, R_MERCH, R_HEAL, R_INN, R_ELDER, R_KIN, R_VILL };
-static const char NPCCH[] = "?MhIEKv";
-static const char *ROLEN[] = {"", "торговец", "лекарь", "трактирщик", "старейшина", "родственник", "житель"};
+enum { R_NONE, R_MERCH, R_HEAL, R_INN, R_ELDER, R_KIN, R_VILL, R_SMITH, R_CHILD, R_GUARD };
+static const char NPCCH[] = "?MhIEKvscG";
+static const char *ROLEN[] = {"", "торговец", "лекарь", "трактирщик", "старейшина", "родственник", "житель", "кузнец", "ребёнок", "страж"};
 
 /* ================= STATE ================= */
 typedef struct { int w, h; u8 t[MH][MW]; u8 seen[MH][MW]; u8 vis[MH][MW]; } Map;
@@ -271,7 +328,11 @@ typedef struct {
     char name[24]; int race, origin, age;
     int st[6], hp, mhp, mp, mmp, food, water, energy;
     int sk[NSK], ab[2], nab; u32 tr; int dis[ND];
-    int x, y, xp, lvl, gold, ration, flask, potion, bandage, arrow, wood, herb, gem, wpn, arm, berserk;
+    int x, y, xp, lvl, gold, ration, flask, potion, bandage, arrow, wood, herb, gem, wpn, arm, berserk, ward;
+    /* The exact lifespan is deliberately hidden from the interface.
+     * life_total is the secret number allotted at birth; life_mod is changed
+     * by future life events. The playable part is half of that total. */
+    int life_total, life_mod, next_milestone;
 } Pl;
 enum { LK_OW, LK_TOWN, LK_DUNG, LK_WILD };
 
@@ -283,10 +344,27 @@ static Pl P; static Kin fam[10]; static int nfam; static int pr[NSK];
 static int ox, oy, lk, csite, cdepth, quest, dead, victory, g_quit, kills, kin_done;
 static int sux, suy, sdx, sdy;
 static long ticks; static char cause[80];
+static int show_hints = 1; /* side-panel control hints; saved in settings */
+/* Tiles reserved for guaranteed wild-map routes. Entities are not placed on
+ * these tiles during generation, so a friendly NPC cannot seal the only path. */
+static u8 wild_reserved[MH][MW];
 
 static int has(int t) { return (P.tr >> t) & 1; }
 static int md(int s) { return (s - 10) >> 1; }
-static int is_night(void) { int h = (int)((ticks / 60) % 24); return h < 6 || h >= 20; }
+static int life_limit(void) {
+    /* A zero value is useful for small unit-test fixtures; real characters
+     * always receive a secret lifespan in roll_char(). */
+    if (P.life_total <= 0) return 1000000;
+    int limit = (P.life_total + P.life_mod) / 2;
+    return limit < 0 ? 0 : limit;
+}
+static const char *age_stage(void) {
+    if (P.age < 12) return "детство";
+    if (P.age < CHILDHOOD_AGE) return "юность";
+    if (P.age < 45) return "взрослый возраст";
+    if (P.age < 65) return "зрелость";
+    return "старость";
+}
 static int owx(void) { return lk == LK_OW ? P.x : ox; }
 static int owy(void) { return lk == LK_OW ? P.y : oy; }
 
@@ -296,6 +374,30 @@ static void msg(const char *f, ...) {
     va_list a; va_start(a, f);
     memmove(ML[0], ML[1], 5 * sizeof ML[0]);
     vsnprintf(ML[5], sizeof ML[5], f, a); va_end(a);
+}
+
+/* Age is derived from game minutes: one in-game hour is one year of life.
+ * The exact lifespan remains secret; reaching the playable half ends life. */
+static void update_age(void) {
+    int new_age = (int)(ticks / TICKS_PER_HOUR);
+    if (new_age < 0) new_age = 0;
+    P.age = new_age;
+    while (!dead && P.next_milestone && P.age >= P.next_milestone) {
+        if (P.next_milestone == CHILDHOOD_AGE) {
+            msg("Тебе исполнилось %d. Детство позади — теперь ты сам решаешь свой путь.", CHILDHOOD_AGE);
+            P.next_milestone = 30;
+        } else if (P.next_milestone == 30) {
+            msg("Третья декада жизни. Опыт и выбор становятся опирой.");
+            P.next_milestone = 45;
+        } else if (P.next_milestone == 45) {
+            msg("Сорок пять лет. Дорога впереди короче, но не менее важна.");
+            P.next_milestone = 0;
+        } else P.next_milestone = 0;
+    }
+    if (!dead && P.age >= life_limit()) {
+        dead = 1; P.hp = 0; snprintf(cause, sizeof cause, "старость");
+        msg("Твоя жизнь подошла к концу.");
+    }
 }
 
 enum { KEY_UP = 256, KEY_DOWN, KEY_RIGHT, KEY_LEFT, KEY_HOME, KEY_END, KEY_OTHER,
@@ -488,15 +590,22 @@ static void mkdir_parents(const char *path) {
     for (char *p = b + 1; *p; p++) if (*p == '/') { *p = 0; mkdir(b, 0700); *p = '/'; }
 }
 static void load_settings(void) {
-    char path[1024], line[64]; settings_path(path, sizeof path); if (!path[0]) return;
+    char path[1024], line[128]; settings_path(path, sizeof path); if (!path[0]) return;
     FILE *f = fopen(path, "r"); if (!f) return;
-    if (fgets(line, sizeof line, f)) { line[strcspn(line, "\r\n")] = 0; if (strcmp(line, "language=ru") == 0) language = LANG_RU; }
+    show_hints = 1;
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (strcmp(line, "language=ru") == 0) language = LANG_RU;
+        else if (strcmp(line, "hints=0") == 0) show_hints = 0;
+        else if (strcmp(line, "hints=1") == 0) show_hints = 1;
+    }
     fclose(f);
 }
 static int save_settings(void) {
     char path[1024]; settings_path(path, sizeof path); if (!path[0]) return 0;
     mkdir_parents(path); FILE *f = fopen(path, "w"); if (!f) return 0;
-    int ok = fprintf(f, "language=%s\n", language_codes[language]) >= 0; if (fclose(f) != 0) ok = 0;
+    int ok = fprintf(f, "language=%s\nhints=%d\n", language_codes[language], show_hints ? 1 : 0) >= 0;
+    if (fclose(f) != 0) ok = 0;
     return ok;
 }
 
@@ -516,7 +625,8 @@ static const char *compass(int dx, int dy) {
 }
 
 /* ================= FORWARD DECLS ================= */
-static int advance(int n, int sl);
+static int advance(int n);
+static void change_lifespan(int delta, const char *reason);
 static void fov(void);
 static void start_wild(int ambush);
 static void leave_local(void);
@@ -552,7 +662,10 @@ static int pick_monster(int danger) {
 static int rand_free(int *x, int *y, int mind, int maxd) {
     for (int i = 0; i < 400; i++) {
         int a = rnd(cur->w), b = rnd(cur->h), d = cheb(a, b, P.x, P.y);
-        if (d < mind || d > maxd || !TI[cur->t[b][a]].pass || ent_at(a, b) >= 0) continue;
+        int t = cur->t[b][a];
+        if (d < mind || d > maxd || !TI[t].pass || t == T_SHRINE || t == T_WELL ||
+            t == T_UP || t == T_DOWN || ent_at(a, b) >= 0 ||
+            (lk == LK_WILD && wild_reserved[b][a])) continue;
         *x = a; *y = b; return 1;
     }
     return 0;
@@ -592,6 +705,7 @@ static int place_site(int type) {
 }
 static void gen_world(void) {
     fast_fill(&ow, 0, sizeof ow); fast_fill(sg, 0, sizeof sg); nsite = 0;
+    kin_town = -1; kin_done = 0; quest = 0; kills = 0; lair_i = -1;
     ow.w = MW; ow.h = MH; u32 ws = (u32)rnd64();
     for (int y = 0; y < MH; y++) for (int x = 0; x < MW; x++) {
         float e = fbm(x * .05f, y * .05f, ws), m = fbm(x * .07f + 100, y * .07f + 100, ws + 1);
@@ -607,9 +721,18 @@ static void gen_world(void) {
         ow.t[y][x] = (u8)b;
     }
     place_site(S_TOWN);
-    for (int i = 0; i < 6; i++) place_site(S_TOWN);
-    for (int i = 0; i < 12; i++) place_site(S_DUNG);
-    lair_i = place_site(S_LAIR);
+    for (int i = 0; i < 8; i++) place_site(S_TOWN);
+    for (int i = 0; i < 18; i++) place_site(S_DUNG);
+    for (int i = 0; i < 3; i++) {
+        int li = place_site(S_LAIR);
+        if (li >= 0 && lair_i < 0) lair_i = li;
+    }
+    if (nsite == 0) {
+        Site *s = &sites[0]; memset(s, 0, sizeof *s);
+        s->x = MW / 2; s->y = MH / 2; s->type = S_TOWN;
+        snprintf(s->name, sizeof s->name, "Начальный град");
+        ow.t[s->y][s->x] = T_PLAIN; sg[s->y][s->x] = 1; nsite = 1;
+    }
     sites[0].known = 1;
     if (nsite > 1 && kin_idx >= 0) {
         for (int t = 0; t < 50; t++) { int i = rnd(nsite); if (i && sites[i].type == S_TOWN) { kin_town = i; break; } }
@@ -638,6 +761,14 @@ static void gen_dungeon(int si, int depth, int arrive_down) {
             if (x < rx[i] + rw[i] + 2 && rx[i] < x + w + 2 && y < ry[i] + rh[i] + 2 && ry[i] < y + h + 2) ok = 0;
         if (!ok) continue;
         carve(m, x, y, w, h); rx[nr] = x; ry[nr] = y; rw[nr] = w; rh[nr] = h; nr++;
+    }
+    /* Keep staircase routing valid even on an unusually unlucky layout. */
+    if (nr == 0) {
+        rx[0] = 2; ry[0] = 2; rw[0] = 8; rh[0] = 5; carve(m, 2, 2, 8, 5); nr = 1;
+    }
+    if (nr == 1) {
+        rx[1] = m->w - 10; ry[1] = m->h - 8; rw[1] = 8; rh[1] = 5;
+        carve(m, rx[1], ry[1], rw[1], rh[1]); nr = 2;
     }
     for (int i = 1; i < nr; i++) {
         int x1 = rx[i-1] + rw[i-1] / 2, y1 = ry[i-1] + rh[i-1] / 2, x2 = rx[i] + rw[i] / 2, y2 = ry[i] + rh[i] / 2;
@@ -671,40 +802,137 @@ static void gen_dungeon(int si, int depth, int arrive_down) {
     }
 }
 
+static int town_reachable(Map *m, int sx, int sy, int tx, int ty) {
+    static u8 seen[MH][MW];
+    static int queue[MH * MW];
+    if (sx < 0 || sy < 0 || tx < 0 || ty < 0 || sx >= m->w || sy >= m->h || tx >= m->w || ty >= m->h) return 0;
+    memset(seen, 0, sizeof seen);
+    int head = 0, tail = 0;
+    seen[sy][sx] = 1; queue[tail++] = sy * m->w + sx;
+    static const int dx[4] = {1, -1, 0, 0}, dy[4] = {0, 0, 1, -1};
+    while (head < tail) {
+        int p = queue[head++], x = p % m->w, y = p / m->w;
+        if (x == tx && y == ty) return 1;
+        for (int d = 0; d < 4; d++) {
+            int nx = x + dx[d], ny = y + dy[d];
+            if (nx < 0 || ny < 0 || nx >= m->w || ny >= m->h || seen[ny][nx] || !TI[m->t[ny][nx]].pass) continue;
+            seen[ny][nx] = 1; queue[tail++] = ny * m->w + nx;
+        }
+    }
+    return 0;
+}
+static void town_carve_path(Map *m, int sx, int sy, int tx, int ty) {
+    int x = sx, y = sy;
+    while (x != tx) {
+        x += sgn(tx - x);
+        if (m->t[y][x] == T_WALL) m->t[y][x] = T_DOOR;
+        else if (!TI[m->t[y][x]].pass) m->t[y][x] = T_GRASS;
+    }
+    while (y != ty) {
+        y += sgn(ty - y);
+        if (m->t[y][x] == T_WALL) m->t[y][x] = T_DOOR;
+        else if (!TI[m->t[y][x]].pass) m->t[y][x] = T_GRASS;
+    }
+}
+/* Carve and reserve a four-direction route on a wild map. Unlike a town
+ * fallback, this preserves the local biome instead of replacing obstacles
+ * with grass. The reserved tiles are kept clear of newly spawned entities. */
+static void wild_path(Map *m, int sx, int sy, int tx, int ty, int base) {
+    int x = sx, y = sy;
+    wild_reserved[y][x] = 1;
+    while (x != tx) {
+        x += sgn(tx - x);
+        if (!TI[m->t[y][x]].pass) m->t[y][x] = (u8)base;
+        wild_reserved[y][x] = 1;
+    }
+    while (y != ty) {
+        y += sgn(ty - y);
+        if (!TI[m->t[y][x]].pass) m->t[y][x] = (u8)base;
+        wild_reserved[y][x] = 1;
+    }
+}
+static int town_npc_free(Map *m, int x, int y) {
+    if (x < 0 || y < 0 || x >= m->w || y >= m->h || ent_at(x, y) >= 0 || (x == P.x && y == P.y)) return 0;
+    int t = m->t[y][x];
+    if (!TI[t].pass || t == T_DOOR || t == T_WELL || t == T_SHRINE) return 0;
+    /* Do not let a resident stand in the single tile behind a door. */
+    for (int yy = y - 1; yy <= y + 1; yy++) for (int xx = x - 1; xx <= x + 1; xx++) {
+        if (xx >= 0 && yy >= 0 && xx < m->w && yy < m->h && m->t[yy][xx] == T_DOOR) return 0;
+    }
+    return 1;
+}
+static int town_spawn_random(int role) {
+    for (int i = 0; i < 500; i++) {
+        int x = rnd(loc.w), y = rnd(loc.h);
+        if (cheb(x, y, P.x, P.y) < 3) continue;
+        if (town_npc_free(&loc, x, y)) { spawn_npc(role, x, y); return 1; }
+    }
+    return 0;
+}
+static int town_decor_free(Map *m, int x, int y) {
+    if (x < 0 || y < 0 || x >= m->w || y >= m->h || m->t[y][x] != T_GRASS || ent_at(x, y) >= 0) return 0;
+    if (cheb(x, y, P.x, P.y) < 3) return 0;
+    for (int yy = y - 1; yy <= y + 1; yy++) for (int xx = x - 1; xx <= x + 1; xx++) {
+        if (xx >= 0 && yy >= 0 && xx < m->w && yy < m->h && m->t[yy][xx] == T_DOOR) return 0;
+    }
+    return 1;
+}
 static void gen_town(int si) {
     Map *m = &loc; fast_fill(m, 0, sizeof *m); m->w = 46; m->h = 22; clear_ents();
     for (int y = 0; y < m->h; y++) for (int x = 0; x < m->w; x++) m->t[y][x] = T_GRASS;
-    int bx[6], by[6], bw[6], bh[6], nb = 0;
-    for (int t = 0; t < 120 && nb < 5; t++) {
-        int w = range(6, 9), h = range(4, 5), x = range(2, m->w - w - 2), y = range(2, m->h - h - 4), ok = 1;
-        for (int i = 0; i < nb; i++)
-            if (x < bx[i] + bw[i] + 2 && bx[i] < x + w + 2 && y < by[i] + bh[i] + 2 && by[i] < y + h + 2) ok = 0;
-        if (!ok) continue;
+    /* Six homes leave broad streets between them. The central street and
+     * the spaces around every door are always available. */
+    const int rectangles[6][4] = {
+        {3, 3, 8, 5}, {19, 3, 8, 5}, {35, 3, 8, 5},
+        {3, 11, 8, 5}, {19, 11, 8, 5}, {35, 11, 8, 5}
+    };
+    int bx[6], by[6], bw[6], bh[6];
+    for (int i = 0; i < 6; i++) {
+        int x = rectangles[i][0], y = rectangles[i][1], w = rectangles[i][2], h = rectangles[i][3];
+        bx[i] = x; by[i] = y; bw[i] = w; bh[i] = h;
         for (int yy = y; yy < y + h; yy++) for (int xx = x; xx < x + w; xx++)
             m->t[yy][xx] = (yy == y || yy == y + h - 1 || xx == x || xx == x + w - 1) ? T_WALL : T_FLOOR;
         m->t[y + h - 1][x + w / 2] = T_DOOR;
-        bx[nb] = x; by[nb] = y; bw[nb] = w; bh[nb] = h; nb++;
     }
-    for (int y = 0; y < m->h; y++) for (int x = 0; x < m->w; x++) if (m->t[y][x] == T_GRASS && pct(4)) m->t[y][x] = T_TREE;
+    /* Town trees are scenery with a passable tile. Wild trees remain solid. */
+    for (int y = 0; y < m->h; y++) for (int x = 0; x < m->w; x++)
+        if (m->t[y][x] == T_GRASS && pct(7)) m->t[y][x] = T_TREE_PASS;
     P.x = m->w / 2; P.y = m->h - 2;
-    for (int y = P.y - 1; y <= P.y; y++) for (int x = P.x - 2; x <= P.x + 2; x++) m->t[y][x] = T_GRASS;
-    static const int roles[4] = {R_MERCH, R_HEAL, R_INN, R_ELDER};
-    for (int i = 0; i < 4; i++) {
-        if (i < nb) spawn_npc(roles[i], bx[i] + bw[i] / 2, by[i] + bh[i] / 2);
-        else { int x, y; if (rand_free(&x, &y, 3, 99)) spawn_npc(roles[i], x, y); }
+    for (int y = P.y - 2; y <= P.y; y++) for (int x = P.x - 3; x <= P.x + 3; x++) m->t[y][x] = T_GRASS;
+    /* Decorations are placed before inhabitants, so nobody is overwritten
+     * by a well or an altar. */
+    for (int i = 0; i < 500; i++) {
+        int x = rnd(m->w), y = rnd(m->h);
+        if (town_decor_free(m, x, y)) { m->t[y][x] = T_WELL; break; }
     }
-    int nv = range(2, 3);
-    for (int i = 0; i < nv; i++) { int x, y; if (rand_free(&x, &y, 3, 99)) spawn_npc(R_VILL, x, y); }
-    if (si == kin_town && !kin_done) {
-        int x, y; if (rand_free(&x, &y, 3, 99)) {
-            spawn_npc(R_KIN, x, y); Ent *e = &E[ent_at(x, y)]; snprintf(e->name, sizeof e->name, "%s", fam[kin_idx].name);
+    for (int i = 0; i < 500; i++) {
+        int x = rnd(m->w), y = rnd(m->h);
+        if (town_decor_free(m, x, y)) { m->t[y][x] = T_SHRINE; break; }
+    }
+    static const int roles[6] = {R_MERCH, R_HEAL, R_INN, R_ELDER, R_SMITH, R_CHILD};
+    for (int i = 0; i < 6; i++) spawn_npc(roles[i], bx[i] + bw[i] / 2, by[i] + bh[i] / 2);
+    for (int i = 0; i < 4; i++) town_spawn_random(i == 0 ? R_GUARD : R_VILL);
+    if (si == kin_town && !kin_done && kin_idx >= 0) {
+        int placed = town_spawn_random(R_KIN);
+        if (!placed && town_npc_free(m, P.x + 1, P.y)) {
+            spawn_npc(R_KIN, P.x + 1, P.y); placed = 1;
         }
+        for (int i = 0; i < MAXE; i++) if (E[i].alive && E[i].role == R_KIN)
+            snprintf(E[i].name, sizeof E[i].name, "%s", fam[kin_idx].name);
     }
-    int x, y; if (rand_free(&x, &y, 4, 99)) m->t[y][x] = T_WELL;
+    /* A final reachability pass is a guarantee, not a probabilistic hope. */
+    for (int i = 0; i < 6; i++) {
+        int dx = bx[i] + bw[i] / 2, dy = by[i] + bh[i] - 1;
+        if (!town_reachable(m, P.x, P.y, dx, dy + 1)) town_carve_path(m, P.x, P.y, dx, dy + 1);
+        if (!town_reachable(m, P.x, P.y, dx, by[i] + bh[i] / 2)) town_carve_path(m, P.x, P.y, dx, by[i] + bh[i] / 2);
+    }
+    for (int i = 0; i < MAXE; i++) if (E[i].alive && E[i].type == M_NPC && !town_reachable(m, P.x, P.y, E[i].x, E[i].y))
+        town_carve_path(m, P.x, P.y, E[i].x, E[i].y);
 }
 
 static void start_wild(int ambush) {
     int t = ow.t[P.y][P.x]; ox = P.x; oy = P.y; cur = &loc; lk = LK_WILD; clear_ents();
+    memset(wild_reserved, 0, sizeof wild_reserved);
     Map *m = &loc; fast_fill(m, 0, sizeof *m); m->w = 50; m->h = 24;
     int base = T_GRASS, dens = 6;
     switch (t) {
@@ -719,12 +947,32 @@ static void start_wild(int ambush) {
     }
     P.x = 25; P.y = 12;
     for (int y = 11; y <= 13; y++) for (int x = 24; x <= 26; x++) m->t[y][x] = (u8)base;
-    int danger = P.lvl + rnd(2) + is_night();
+
+    /* A wild map always has four cleared routes to its edges. They are made
+     * before placing creatures, and later spawns are forbidden on them. */
+    wild_path(m, P.x, P.y, P.x, 0, base);
+    wild_path(m, P.x, P.y, P.x, m->h - 1, base);
+    wild_path(m, P.x, P.y, 0, P.y, base);
+    wild_path(m, P.x, P.y, m->w - 1, P.y, base);
+
+    if (pct(35)) {
+        int x, y;
+        if (rand_free(&x, &y, 5, 14)) {
+            wild_path(m, P.x, P.y, x, y, base);
+            m->t[y][x] = T_SHRINE;
+        }
+    }
+    int danger = P.lvl + rnd(2);
     if (!ambush && pct(10)) {
-        int x, y; if (rand_free(&x, &y, 5, 9)) { spawn_npc(R_MERCH, x, y); msg("Странствующий торговец машет вам."); }
+        int x, y;
+        if (rand_free(&x, &y, 5, 9)) {
+            spawn_npc(R_MERCH, x, y);
+            wild_path(m, P.x, P.y, x, y, base);
+            msg("Странствующий торговец машет вам. К нему есть тропа.");
+        }
     } else {
         int ty = pick_monster(danger), n = rnd(3) + 1;
-        msg(ambush ? "На вас напали во сне!" : "Вы здесь не одни...");
+        msg(ambush ? "На вас напали врасплох!" : "Вы здесь не одни...");
         for (int i = 0; i < n; i++) {
             int x, y;
             if (rand_free(&x, &y, ambush ? 3 : 7, ambush ? 6 : 14)) spawn(i && pct(30) ? pick_monster(danger) : ty, x, y, ambush || pct(55));
@@ -756,7 +1004,6 @@ static int los(Map *m, int x0, int y0, int x1, int y1) {
 }
 static int vision(void) {
     int r = lk == LK_OW ? 12 : lk == LK_DUNG ? 8 : 11;
-    if (is_night() && lk != LK_DUNG && !has(TR_NIGHT)) r = r / 2 + 1;
     if (has(TR_KEEN)) r += 3;
     if (has(TR_NEAR)) r -= 3;
     return r < 3 ? 3 : r;
@@ -784,11 +1031,13 @@ static void infect(int d) {
     if (has(TR_SURV) && !pct(30)) return;
     if (has(TR_SICK) || pct(100)) { P.dis[d] = range(1500, 3500); msg("Вы подхватили болезнь: %s!", DIS[d].n); }
 }
-static void hurt(int d, const char *c) {
-    if (d <= 0 || dead) return;
-    if (has(TR_LUCKY) && pct(8)) { msg("Удача отводит удар!"); return; }
+static int hurt(int d, const char *c) {
+    if (d <= 0 || dead) return 0;
+    if (has(TR_LUCKY) && pct(8)) { msg("Удача отводит удар!"); return 0; }
+    if (P.ward > 0) d = imax(1, d / 2);
     P.hp -= d;
     if (P.hp <= 0) { dead = 1; snprintf(cause, sizeof cause, "%s", c); }
+    return d;
 }
 static void add_kin(const char *rel, int age, int fate) {
     if (nfam >= 10) return;
@@ -802,12 +1051,20 @@ static int rfate(int age) {
     return f;
 }
 static void gen_family(void) {
-    nfam = 0; int pa = P.age + range(18, 32);
+    nfam = 0;
+    /* Parents have their own adult ages even when the hero starts at birth. */
+    int pa = range(28, 52);
     add_kin("Мать", pa, rfate(pa)); add_kin("Отец", pa + range(0, 6), rfate(pa));
     int sib = rnd(4);
-    for (int i = 0; i < sib; i++) { int a = imax(8, P.age + range(-8, 8)); add_kin(rnd(2) ? "Брат" : "Сестра", a, rfate(a) == 7 ? 0 : rfate(a)); }
+    for (int i = 0; i < sib; i++) {
+        int a = imax(0, P.age + range(-2, 4));
+        add_kin(rnd(2) ? "Брат" : "Сестра", a, rfate(a) == 7 ? 0 : rfate(a));
+    }
     if (P.age >= 22 && pct(45)) add_kin("Супруг(а)", P.age + range(-4, 4), rfate(P.age) == 7 ? 0 : rfate(P.age));
-    if (P.age >= 24 && pct(40)) { int n = range(1, 3); for (int i = 0; i < n; i++) add_kin(rnd(2) ? "Сын" : "Дочь", range(1, imin(16, P.age - 17)), rfate(10) == 7 ? 0 : rfate(10)); }
+    if (P.age >= 24 && pct(40)) {
+        int n = range(1, 3);
+        for (int i = 0; i < n; i++) add_kin(rnd(2) ? "Сын" : "Дочь", range(1, imin(16, P.age - 17)), rfate(10) == 7 ? 0 : rfate(10));
+    }
     kin_idx = -1; int cand[10], nc = 0;
     for (int i = 0; i < nfam; i++) {
         if (fam[i].fate == 1 && pct(50)) P.tr |= 1u << TR_SURV;
@@ -817,7 +1074,8 @@ static void gen_family(void) {
 }
 static void roll_char(void) {
     memset(&P, 0, sizeof P); memset(pr, 0, sizeof pr);
-    gen_name(P.name); P.race = rnd(6); P.origin = rnd(8); P.age = range(17, 48);
+    ticks = 0; dead = 0; victory = 0;
+    gen_name(P.name); P.race = rnd(6); P.origin = rnd((int)(sizeof ORG / sizeof ORG[0])); P.age = 0;
     for (int i = 0; i < 6; i++) {
         int d[4], mn = 7, sum = 0; for (int k = 0; k < 4; k++) { d[k] = dice(1, 6); sum += d[k]; if (d[k] < mn) mn = d[k]; }
         P.st[i] = sum - mn + RACE[P.race].m[i];
@@ -836,6 +1094,13 @@ static void roll_char(void) {
     P.hp = P.mhp; P.mp = P.mmp; P.food = 800; P.water = 700; P.energy = 900; P.lvl = 1;
     P.wpn = range(1, 5); P.arm = range(0, 2); P.gold = range(15, 60); P.ration = 3; P.flask = 2;
     P.potion = pct(40); P.bandage = range(0, 2); P.arrow = P.sk[SK_ARCH] ? rnd(12) : 0;
+    /* A secret number of years is allotted at birth. The simplified game
+     * plays half of it; traits and future events can alter the secret total. */
+    P.life_total = range(70, 101) + RACE_LIFE[P.race];
+    if (has(TR_LONG_LIFE)) P.life_total += 12;
+    if (has(TR_SHORT_LIFE)) P.life_total -= 12;
+    if (P.life_total < 40) P.life_total = 40;
+    P.life_mod = 0; P.next_milestone = CHILDHOOD_AGE;
     gen_family();
 }
 static int sheet_page, sheet_gen;
@@ -848,26 +1113,24 @@ static void sheet_center(int row, int left, int width, const char *color, const 
     if (w > width) { ui_at(row, left, width, color, s); return; }
     ui_at(row, left + (width - w) / 2, w, color, s);
 }
-static void sheet_left(int top, int left, int width) {
-    for (int i = 0; i < 8; i++) {
+static void sheet_left(int top, int left, int width, int bottom) {
+    for (int i = 0; i < PORTRAIT_ROWS; i++) {
         const char *line = PORTRAIT[P.race][i];
-        int w = (int)strlen(line);
+        if (!line) continue;
+        int w = text_width(line);
         if (w > width) w = width;
         if (w > 0) ui_at(top + i, left + (width - w) / 2, w, RACE_COL[P.race], line);
     }
     char b[128];
-    sheet_center(top + 8, left, width, "\033[1;97m", P.name);
-    sheet_center(top + 9, left, width, RACE_COL[P.race], RACE[P.race].n);
-    sheet_center(top + 10, left, width, "\033[36m", ORG[P.origin].n);
-    if (width < 26) {
-        snprintf(b, sizeof b, "Возраст %d", P.age);
-        sheet_center(top + 11, left, width, "\033[37m", b);
-        snprintf(b, sizeof b, "Ур.%d  Оп.%d/%d", P.lvl, P.xp, P.lvl * 25);
-        sheet_center(top + 12, left, width, "\033[37m", b);
-    } else {
-        snprintf(b, sizeof b, "Возраст %d  Ур.%d  Оп.%d/%d", P.age, P.lvl, P.xp, P.lvl * 25);
-        sheet_center(top + 11, left, width, "\033[37m", b);
+    int row = top + PORTRAIT_ROWS;
+    if (row <= bottom) sheet_center(row++, left, width, "\033[1;97m", P.name);
+    if (row <= bottom) sheet_center(row++, left, width, RACE_COL[P.race], RACE[P.race].n);
+    if (row <= bottom) sheet_center(row++, left, width, "\033[36m", ORG[P.origin].n);
+    if (row <= bottom) {
+        snprintf(b, sizeof b, "Возраст %d, %s", P.age, age_stage());
+        sheet_center(row++, left, width, "\033[37m", b);
     }
+    if (row <= bottom) sheet_center(row, left, width, "\033[90m", "Остаток жизни: ?");
 }
 static void sheet_screen(void) {
     int pg = sheet_page, gen = sheet_gen;
@@ -875,8 +1138,9 @@ static void sheet_screen(void) {
     if (term_cols < 64 || term_rows < 24) {
         /* Compact fallback for small terminals: portrait + text. */
         printf("\033[1;93m%s\033[0m  %s, %s, возраст %d  [стр. %d/3]\n", P.name, RACE[P.race].n, ORG[P.origin].n, P.age, pg + 1);
-        for (int i = 0; i < 8; i++) printf("%s%s\033[0m\n", RACE_COL[P.race], PORTRAIT[P.race][i]);
+        for (int i = 0; i < PORTRAIT_ROWS; i++) if (PORTRAIT[P.race][i]) printf("%s%s\033[0m\n", RACE_COL[P.race], PORTRAIT[P.race][i]);
         printf("  %s\n", RACE_D[P.race]);
+        printf("  Этап: %s. Остаток жизни: неизвестен.\n", age_stage());
         if (pg == 0) {
             printf("  Прежде вы %s.\n\n  ", ORG[P.origin].d);
             for (int i = 0; i < 6; i++) printf("%s %2d   ", STN[i], P.st[i]);
@@ -903,7 +1167,7 @@ static void sheet_screen(void) {
     int fw = imin(term_cols - 4, 90), fh = imin(term_rows - 2, 26);
     int fx = (term_cols - fw) / 2 + 1, fy = (term_rows - fh) / 2 + 1;
     int top = fy + 2, bottom = fy + fh - 3;
-    int left = fx + 2, lw = term_cols >= 80 ? 26 : 20;
+    int left = fx + 2, lw = PORTRAIT_COLS;
     int rx = left + lw + 3, rw = (fx + fw - 2) - rx; /* leave a space before the frame */
     ui_frame();
     char title[64]; snprintf(title, sizeof title, "- %s -", P.name);
@@ -911,7 +1175,7 @@ static void sheet_screen(void) {
     char pg_s[24]; snprintf(pg_s, sizeof pg_s, "стр. %d/3", pg + 1);
     ui_at(fy + 1, fx + fw - 10, 8, "\033[90m", pg_s);
     for (int row = top; row <= bottom; row++) ui_at(row, rx - 2, 1, "\033[90m", "|");
-    sheet_left(top, left, lw);
+    sheet_left(top, left, lw, bottom);
 
     char b[512], bb[16];
     int bw = imin(12, rw / 4); if (bw < 6) bw = 6;
@@ -925,13 +1189,11 @@ static void sheet_screen(void) {
         ui_at(top + 3, rx, rw, "\033[37m", b);
         bar(bb, P.water, WATERMAX, bw); snprintf(b, sizeof b, "Вода     [%s] %s", bb, lvl3(P.water, 450, 250, 80, "утолена", "норма", "ЖАЖДА", "ЖАЖДА!"));
         ui_at(top + 4, rx, rw, "\033[37m", b);
-        bar(bb, P.energy, ENMAX, bw); snprintf(b, sizeof b, "Сон      [%s] %s", bb, lvl3(P.energy, 600, 300, 100, "отдых", "норма", "УСТАЛ", "ИЗНУРЕН"));
+        bar(bb, P.energy, ENMAX, bw); snprintf(b, sizeof b, "Силы     [%s] %s", bb, lvl3(P.energy, 600, 300, 100, "отдых", "норма", "УСТАЛ", "ИЗНУРЕН"));
         ui_at(top + 5, rx, rw, "\033[37m", b);
         if (gen) snprintf(b, sizeof b, "Новый герой. Мир ещё не создан.");
-        else if (lk == LK_OW) snprintf(b, sizeof b, "День %ld, %02d:%02d%s. %s (%d,%d)", ticks / 1440 + 1, (int)((ticks / 60) % 24), (int)(ticks % 60), is_night() ? ", ночь" : "", TI[ow.t[P.y][P.x]].name, P.x, P.y);
-        else if (lk == LK_TOWN) snprintf(b, sizeof b, "Город: %s", sites[csite].name);
-        else if (lk == LK_DUNG) snprintf(b, sizeof b, "%s, этаж %d", sites[csite].name, cdepth);
-        else snprintf(b, sizeof b, "Пустошь: %s", TI[ow.t[oy][ox]].name);
+        else if (P.ward > 0) snprintf(b, sizeof b, "Возраст %d лет. Щит %d", P.age, P.ward);
+        else snprintf(b, sizeof b, "Возраст %d лет. %s", P.age, age_stage());
         ui_at(top + 6, rx, rw, "\033[90m", b);
 
         ui_at(top + 7, rx, rw, "\033[1;36m", "ХАРАКТЕРИСТИКИ");
@@ -952,7 +1214,7 @@ static void sheet_screen(void) {
         }
         ui_at(top + 15, rx, rw, "\033[1;36m", "СПОСОБНОСТИ (a)");
         for (int i = 0; i < P.nab && i < 2; i++) {
-            snprintf(b, sizeof b, "%d) %s (%d маны) - %s", i + 1, AB[P.ab[i]].n, AB[P.ab[i]].cost, AB[P.ab[i]].d);
+            snprintf(b, sizeof b, "%d) %s (%d)", i + 1, AB[P.ab[i]].n, AB[P.ab[i]].cost);
             ui_at(top + 16 + i, rx, rw, "\033[37m", b);
         }
         if (!P.nab) ui_at(top + 16, rx, rw, "\033[90m", "нет");
@@ -977,12 +1239,12 @@ static void sheet_screen(void) {
         ui_at(top + 13, rx, rw, "\033[1;36m", "СНАРЯЖЕНИЕ И ВЕЩИ");
         snprintf(b, sizeof b, "Оружие: %s (%dк%d)", WP[P.wpn].n, WP[P.wpn].dn, WP[P.wpn].ds); ui_at(top + 14, rx, rw, "\033[37m", b);
         snprintf(b, sizeof b, "Броня: %s (+%d)", ARM[P.arm].n, ARM[P.arm].v + has(TR_THICK)); ui_at(top + 15, rx, rw, "\033[37m", b);
-        snprintf(b, sizeof b, "Золото %d  Самоцветы %d  Припасы %d  Фляги %d", P.gold, P.gem, P.ration, P.flask); ui_at(top + 16, rx, rw, "\033[37m", b);
-        snprintf(b, sizeof b, "Зелья %d  Бинты %d  Стрелы %d  Дерево %d  Травы %d", P.potion, P.bandage, P.arrow, P.wood, P.herb); ui_at(top + 17, rx, rw, "\033[37m", b);
+        snprintf(b, sizeof b, "Зол %d Сам %d Па %d Фл %d", P.gold, P.gem, P.ration, P.flask); ui_at(top + 16, rx, rw, "\033[37m", b);
+        snprintf(b, sizeof b, "Зе %d Би %d Ст %d Др %d Тр %d", P.potion, P.bandage, P.arrow, P.wood, P.herb); ui_at(top + 17, rx, rw, "\033[37m", b);
     } else {
         ui_at(top, rx, rw, "\033[1;36m", "СЕМЬЯ");
         for (int i = 0; i < nfam && i < 10; i++) {
-            snprintf(b, sizeof b, "%s %s (%d): %s%s", fam[i].rel, fam[i].name, fam[i].age, FATE[fam[i].fate], i == kin_idx ? "  <-- найти" : "");
+            snprintf(b, sizeof b, "%s %s (%d): %s%s", fam[i].rel, fam[i].name, fam[i].age, FATE_SHORT[fam[i].fate], i == kin_idx ? "  <-- найти" : "");
             ui_at(top + 1 + i, rx, rw, i == kin_idx ? "\033[93m" : "\033[37m", b);
         }
         if (!nfam) ui_at(top + 1, rx, rw, "\033[90m", "нет");
@@ -991,9 +1253,10 @@ static void sheet_screen(void) {
             int dx = sites[lair_i].x - owx(), dy = sites[lair_i].y - owy();
             snprintf(b, sizeof b, "Логово зла X: %s, %d лиг", compass(dx, dy), imax(abs(dx), abs(dy)));
             ui_at(top + 13, rx, rw, "\033[95m", b);
-        } else ui_at(top + 13, rx, rw, "\033[37m", "Спросите старейшину в городе о великом зле.");
-        snprintf(b, sizeof b, "Побеждено врагов: %d. Дней в пути: %ld.", kills, gen ? 0 : ticks / 1440 + 1);
+        } else ui_at(top + 13, rx, rw, "\033[37m", "Старейшина расскажет о зле.");
+        snprintf(b, sizeof b, "Побеждено врагов: %d. Прожито лет: %d.", kills, P.age);
         ui_at(top + 14, rx, rw, "\033[37m", b);
+        ui_at(top + 15, rx, rw, "\033[90m", "Остаток жизни: неизвестен");
         ui_at(top + 16, rx, rw, "\033[90m", RACE_D[P.race]);
         ui_at(top + 17, rx, rw, "\033[37m", ORG[P.origin].d);
     }
@@ -1037,9 +1300,8 @@ static void player_attack(Ent *e) {
     int def = 10 + m->def + (e->boss ? 2 : 0);
     e->awake = 1;
     if (nat == 20 || (nat != 1 && roll >= def)) {
-        int d = dice(WP[P.wpn].dn, WP[P.wpn].ds) + md(P.st[ST_STR]) + P.sk[SK_MELEE] / 2 + (P.berserk > 0 ? 3 : 0);
+        int d = imax(1, dice(WP[P.wpn].dn, WP[P.wpn].ds) + md(P.st[ST_STR]) + P.sk[SK_MELEE] / 2 + (P.berserk > 0 ? 3 : 0));
         if (nat == 20) { d *= 2; msg("Критический удар: %s, урон %d!", e->name, d); } else msg("Вы бьете: %s, урон %d.", e->name, d);
-        if (d < 1) d = 1;
         prac(SK_MELEE); dmg_ent(e, d);
     } else msg("Вы промахиваетесь: %s.", e->name);
 }
@@ -1047,19 +1309,25 @@ static const char *Cn(Ent *e) {
     static char b[48]; snprintf(b, sizeof b, "%s", e->name); upper_first(b); return b;
 }
 static void mon_attack(Ent *e) {
-    const MInfo *m = &MI[e->type]; int reps = e->type == M_HYDRA ? 2 : 1;
+    const MInfo *m = &MI[e->type]; int reps = (e->type == M_HYDRA || e->type == M_GIANT) ? 2 : 1;
     for (int r = 0; r < reps && !dead; r++) {
         int ac = 10 + ARM[P.arm].v + has(TR_THICK) + md(P.st[ST_DEX]);
         int roll = rnd(20) + 1 + m->ds / 3 + (e->boss ? 2 : 0);
         if (roll >= ac) {
-            int d = dice(m->dn, m->ds) + (e->boss ? 2 : 0); msg("%s бьет вас: урон %d.", Cn(e), d);
-            char c[80]; snprintf(c, sizeof c, "побежден: %s", e->name); hurt(d, c);
-            if (e->type == M_SPIDER && pct(12)) infect(D_ROT);
-            if (e->type == M_RAT && pct(10)) infect(D_WASTE);
-            if (e->type == M_WRAITH && pct(20)) infect(D_MOON);
-            if (e->type == M_WOLF && pct(6)) infect(D_FEVER);
-            if (e->type == M_GOBLIN && pct(5)) infect(D_SHAKE);
-            if (e->type == M_HYDRA && pct(10)) infect(D_LUNG);
+            int d = dice(m->dn, m->ds) + (e->boss ? 2 : 0);
+            char c[80]; snprintf(c, sizeof c, "побежден: %s", e->name);
+            int actual = hurt(d, c);
+            if (actual > 0) {
+                msg("%s бьет вас: урон %d.", Cn(e), actual);
+                if (!dead) {
+                    if (e->type == M_SPIDER && pct(12)) infect(D_ROT);
+                    if (e->type == M_RAT && pct(10)) infect(D_WASTE);
+                    if (e->type == M_WRAITH && pct(20)) infect(D_MOON);
+                    if (e->type == M_WOLF && pct(6)) infect(D_FEVER);
+                    if (e->type == M_GOBLIN && pct(5)) infect(D_SHAKE);
+                    if (e->type == M_HYDRA && pct(10)) infect(D_LUNG);
+                }
+            }
         } else msg("%s промахивается.", Cn(e));
     }
 }
@@ -1072,13 +1340,26 @@ static void mon_turn(Ent *e) {
     if (!e->awake) { if (sn && d <= 9 && pct(30 - P.sk[SK_STEALTH] * 4)) e->awake = 1; else return; }
     if (d > 22) return;
     if (e->type == M_DRAGON && d >= 2 && d <= 7 && sn && pct(35)) {
-        int dm = dice(3, 6); msg("%s дышит огнем! (%d)", Cn(e), dm); hurt(dm, "огонь дракона"); return;
+        int dm = dice(3, 6), actual = hurt(dm, "огонь дракона");
+        if (actual > 0) msg("%s дышит огнем! (%d)", Cn(e), actual);
+        return;
     }
     if (e->type == M_LICH && sn && d <= 9) {
-        if (pct(25)) { int dm = dice(2, 6); e->hp = imin(e->mhp, e->hp + dm / 2); msg("%s высасывает жизнь! (%d)", Cn(e), dm); hurt(dm, "проклятие лича"); return; }
+        if (pct(25)) {
+            int dm = dice(2, 6); e->hp = imin(e->mhp, e->hp + dm / 2);
+            int actual = hurt(dm, "проклятие лича");
+            if (actual > 0) msg("%s высасывает жизнь! (%d)", Cn(e), actual);
+            return;
+        }
         if (pct(8)) {
             for (int k = 0; k < 8; k++) { int x = e->x + range(-1, 1), y = e->y + range(-1, 1); if (free_mon(x, y)) { spawn(M_SKEL, x, y, 1); msg("Лич поднимает скелета!"); return; } }
         }
+    }
+    if (e->type == M_BASILISK && sn && d <= 4 && pct(15)) {
+        msg("Ваши руки дрожат от взгляда: %s.", e->name); infect(D_SHAKE); return;
+    }
+    if (e->type == M_BOGWITCH && sn && d <= 6 && pct(20)) {
+        msg("%s произносит старое проклятие!", e->name); infect(D_FEVER); return;
     }
     if (d <= 1) { mon_attack(e); return; }
     int sx = sgn(P.x - e->x), sy = sgn(P.y - e->y);
@@ -1106,71 +1387,172 @@ static Ent *nearest_hostile(int range_) {
 
 /* ================= TIME / SURVIVAL ================= */
 static void ow_events(void) {
-    if (lk != LK_OW) return;
+    if (lk != LK_OW || dead) return;
     if (has(TR_CURSE) && pct(3)) {
         switch (rnd(4)) {
             case 0: if (P.gold > 5) { int l = rnd(imin(P.gold, 20)); P.gold -= l; msg("Ворон каркает и крадет %d золота.", l); } break;
             case 1: hurt(2, "проклятие"); msg("Невидимая сила сотрясает вас."); break;
-            case 2: if (P.ration) { P.ration--; msg("Ваши припасы сгнили за ночь."); } break;
+            case 2: if (P.ration) { P.ration--; msg("Ваши припасы сгнили в пути."); } break;
             default: infect(D_MOON); break;
         }
+        if (dead) return;
+    }
+    if (pct(10)) {
+        /* Life on the road: resources, lessons, fortunes and small changes
+         * to the secret lifespan all belong to the same event table. */
+        switch (rnd(10)) {
+            case 0: P.ration++; msg("Странствующий путник делится припасами."); break;
+            case 1: { int k = rnd(NSK); if (P.sk[k] < 8) { P.sk[k]++; msg("Опыт дороги улучшает навык: %s.", SKN[k]); } else msg("Вы вспоминаете старый урок."); break; }
+            case 2: change_lifespan(2, "добрый знак на дороге"); break;
+            case 3: change_lifespan(-2, "тяжёлая дорога"); break;
+            case 4: P.xp += 12; msg("Старый камень хранит историю — вы чему-то учитесь."); break;
+            case 5: P.food = imin(FOODMAX, P.food + 80); msg("Вы находите съедобные коренья."); break;
+            case 6: P.water = imin(WATERMAX, P.water + 100); msg("Вы собираете чистую росу."); break;
+            case 7: if (pct(35)) infect(D_FEVER); else msg("Вы благополучно проходите мимо болота."); break;
+            case 8: P.gold += range(3, 12); msg("Вы находите немного монет у старой дороги."); break;
+            default:
+                if (P.age < CHILDHOOD_AGE) {
+                    int k = rnd(NSK); if (P.sk[k] < 8) { P.sk[k]++; msg("Детский опыт даёт новый навык: %s.", SKN[k]); }
+                } else { P.hp = imin(P.mhp, P.hp + 3); msg("Вы набираетесь сил после тяжёлого дня."); }
+                break;
+        }
+        return; /* an event consumes this overworld turn, even if it kills */
     }
     if (sg[P.y][P.x]) return;
-    int t = ow.t[P.y][P.x], c = 6 + (is_night() ? 6 : 0) + ((t == T_FOREST || t == T_SWAMP) ? 3 : 0);
+    int t = ow.t[P.y][P.x], c = 6 + ((t == T_FOREST || t == T_SWAMP) ? 3 : 0) + danger_level() / 5;
     for (int i = 0; i < nsite; i++) if (sites[i].type == S_TOWN && cheb(P.x, P.y, sites[i].x, sites[i].y) < 6) c = 1;
     if (pct(c)) start_wild(0);
 }
-static void tick(int sl) {
+
+/* ticks is measured in game minutes. Sixty ticks are one hour, and one
+ * such hour is one year of the hero's life. There is no sleep mode. */
+static void tick(void) {
     static int fa, wa, ea;
+    if (ticks == 0) { fa = wa = ea = 0; }
     ticks++;
+    update_age();
+    if (dead) return;
     int fr = 17, wr = 25, er = 20;
     if (has(TR_GLUT)) fr = 26;
     if (has(TR_IRON)) fr = 13;
     if (P.dis[D_WASTE]) fr *= 2;
     if (has(TR_DRY)) wr = 38;
     if (P.dis[D_LUNG]) er = 30;
-    if (sl) { fr /= 2; wr /= 2; }
-    fa += fr; wa += wr; if (!sl) ea += er;
-    while (fa >= 100) { fa -= 100; if (P.food > 0) { P.food--; if (P.food == 300) msg("Вы начинаете голодать."); if (P.food == 100) msg("Вы умираете от голода!"); } }
+    if (has(TR_FATIGUE)) er += 5;
+    if (has(TR_ENDURANCE)) er -= 5;
+    fa += fr; wa += wr; ea += er;
+    while (fa >= 100) { fa -= 100; if (P.food > 0) { P.food--; if (P.food == 300) msg("Вы начинаете голодать."); if (P.food == 100) msg("Ваш запас еды почти исчерпан!"); } }
     while (wa >= 100) { wa -= 100; if (P.water > 0) { P.water--; if (P.water == 250) msg("Вы хотите пить."); if (P.water == 80) msg("Горло горит от жажды!"); } }
     while (ea >= 100) { ea -= 100; if (P.energy > 0) { P.energy--; if (P.energy == 200) msg("Вы изнурены."); } }
-    if (sl) { P.energy += has(TR_INSOM) ? 2 : 4; if (P.energy > ENMAX) P.energy = ENMAX; }
+    if (dead) return;
     if (P.food <= 0 && ticks % 10 == 0) hurt(1, "голод");
     if (P.water <= 0 && ticks % 5 == 0) hurt(1, "обезвоживание");
-    int hr = sl ? 8 : 30; if (has(TR_FAST)) hr /= 2;
+    if (dead) return;
+    int hr = 30; if (has(TR_FAST)) hr /= 2;
     if (ticks % hr == 0 && P.hp < P.mhp && P.food > 100 && P.water > 100 && !P.dis[D_ROT]) P.hp++;
-    if (ticks % (sl ? 4 : 12) == 0 && P.mp < P.mmp) P.mp++;
+    if (ticks % 12 == 0 && P.mp < P.mmp) P.mp++;
     if (P.berserk > 0) P.berserk--;
+    if (P.ward > 0) P.ward--;
     for (int d = 0; d < ND; d++) if (P.dis[d] > 0) {
-        if (d == D_FEVER && ticks % 40 == 0) hurt(1, "болотная лихорадка");
+        if (d == D_FEVER && ticks % 40 == 0) {
+            hurt(1, "болотная лихорадка");
+            if (dead) return;
+        }
         if (--P.dis[d] == 0) msg("Вы излечились: %s.", DIS[d].n);
     }
 }
-static int advance(int n, int sl) {
-    int intr = 0;
+static int advance(int n) {
     for (int i = 0; i < n && !dead && !victory; i++) {
-        tick(sl);
-        if (lk != LK_OW) { mon_all(); if (sl && danger_near()) { msg("Что-то будит вас!"); intr = 1; break; } }
+        tick();
+        if (dead || victory) break;
+        if (lk != LK_OW) mon_all();
     }
-    if (!dead && P.energy <= 0 && !sl) { msg("Вы падаете от изнеможения!"); advance(120, 1); }
-    if (!dead && lk == LK_OW && !sl && n >= 10) ow_events();
-    return intr;
+    if (!dead && P.energy <= 0) {
+        msg("Вы падаете от изнеможения!");
+        P.energy = ENMAX / 3; hurt(2, "изнеможение");
+    }
+    if (!dead && lk == LK_OW && n >= 10) ow_events();
+    return 0;
 }
 static void rest(void) {
-    if (lk == LK_TOWN) { msg("В городе заплатите за кровать в трактире."); return; }
     if (danger_near()) { msg("Нельзя отдыхать рядом с врагами."); return; }
-    int hours = (lk == LK_OW || lk == LK_WILD) ? 8 : 3;
-    msg("Вы устраиваетесь на отдых...");
-    for (int h = 0; h < hours && !dead; h++) {
-        if (advance(60, 1) || dead) break;
-        if (P.energy >= ENMAX - 20) { msg("Вы чувствуете себя отдохнувшим."); break; }
-        if (lk == LK_OW && pct(5 + is_night() * 7)) { start_wild(1); break; }
-        if (lk == LK_DUNG && pct(8)) { int x, y; if (rand_free(&x, &y, 3, 6)) { spawn(pick_monster(danger_level()), x, y, 1); msg("Что-то крадется во тьме."); } }
+    /* A short breather, not sleep and not a skipped night. */
+    msg("Вы кратко переводите дух...");
+    P.energy = imin(ENMAX, P.energy + 120);
+    advance(1);
+}
+static void change_lifespan(int delta, const char *reason) {
+    P.life_mod += delta;
+    msg("Судьба слегка меняется: %s.", reason);
+    update_age();
+}
+static void accelerate_years(int years, int learn) {
+    if (years <= 0 || dead) return;
+    if (danger_near()) { msg("Сначала победите или уйдите от врагов."); return; }
+    int target = years;
+    if (learn) {
+        if (P.age >= CHILDHOOD_AGE) { msg("Детство уже позади — можно просто пропустить время."); return; }
+        target = imin(target, CHILDHOOD_AGE - P.age);
     }
+    if (target <= 0) return;
+    int learned = 0;
+    for (int y = 0; y < target && !dead; y++) {
+        if (learn && P.age < CHILDHOOD_AGE) {
+            int k = rnd(NSK), chance = 25 + P.st[ST_INT] * 3 + P.age * 2;
+            if (P.sk[k] < 8 && pct(chance)) { P.sk[k]++; learned++; msg("За год учёбы навык «%s» повышен.", SKN[k]); }
+        }
+        /* Survival is simulated, but monsters do not get free turns while
+         * the hero is safely fast-forwarding time. */
+        for (int m = 0; m < TICKS_PER_HOUR && !dead; m++) tick();
+    }
+    if (!dead) {
+        msg("Время ускоряется на %d %s. Теперь тебе %d лет.", target,
+            target == 1 ? "год" : target < 5 ? "года" : "лет", P.age);
+        if (learn && learned == 0) msg("За это время вы больше наблюдали, чем учились.");
+    }
+    fov();
+}
+static int time_sel;
+static void time_screen(void) {
+    page();
+    printf("\033[1;93mУСКОРЕНИЕ ВРЕМЕНИ\033[0m\n\n");
+    printf("  Тебе %d лет. %s.\n", P.age, age_stage());
+    printf("  1 час игры = 1 год жизни. Точный срок жизни неизвестен.\n");
+    printf("  Ускорение не отменяет голод, жажду и болезни.\n\n");
+    int young = P.age < CHILDHOOD_AGE;
+    const char *labels[4];
+    labels[0] = young ? "Учиться 1 год" : "Пропустить 1 год";
+    labels[1] = "Пропустить 5 лет";
+    labels[2] = young ? "Учиться до 16 лет" : P.age < 30 ? "Пропустить до 30 лет" : "Пропустить 10 лет";
+    labels[3] = "Назад";
+    for (int i = 0; i < 4; i++)
+        printf("  %s %d. %s %s\n", i == time_sel ? ">" : " ", i + 1, labels[i], i == time_sel ? "<" : " ");
+    printf("\n  Стрелки / w/s — выбор, Enter — подтвердить, Esc — назад.\n");
+    fflush(stdout);
+}
+static void time_menu(void) {
+    void (*prev)(void) = screen_redraw; time_sel = 0; screen_redraw = time_screen; time_screen();
+    for (;;) {
+        int k = wait_key(); if (g_quit) break;
+        if (k == 27 || k == '0' || k == '4') break;
+        if (k == KEY_UP || k == 'w' || k == '8') time_sel = (time_sel + 3) % 4;
+        else if (k == KEY_DOWN || k == 's' || k == '2') time_sel = (time_sel + 1) % 4;
+        else if (k >= '1' && k <= '4') time_sel = k - '1';
+        if (k == '\r' || k == '\n' || k == ' ' || (k >= '1' && k <= '4')) {
+            int young = P.age < CHILDHOOD_AGE;
+            if (time_sel == 3) break;
+            int years = time_sel == 0 ? 1 : time_sel == 1 ? 5 : young ? CHILDHOOD_AGE - P.age : P.age < 30 ? 30 - P.age : 10;
+            int learn = young && (time_sel == 0 || time_sel == 2);
+            accelerate_years(years, learn);
+            break;
+        }
+        time_screen();
+    }
+    screen_redraw = prev;
 }
 static void eat(void) {
     if (!P.ration) { msg("У вас нет припасов."); return; }
-    P.ration--; P.food = imin(FOODMAX, P.food + 400); msg("Вы съедаете порцию припасов."); advance(lk == LK_OW ? 10 : 1, 0);
+    P.ration--; P.food = imin(FOODMAX, P.food + 400); msg("Вы съедаете порцию припасов."); advance(lk == LK_OW ? 10 : 1);
 }
 static int near_tile(int t) {
     for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
@@ -1187,14 +1569,14 @@ static void drink(void) {
         if (swamp && pct(30)) infect(D_FEVER);
     } else if (P.flask) { P.flask--; P.water = imin(WATERMAX, P.water + 400); msg("Вы пьете из фляги."); }
     else { msg("Пить нечего. Найдите воду или колодец."); return; }
-    advance(lk == LK_OW ? 10 : 1, 0);
+    advance(lk == LK_OW ? 10 : 1);
 }
 static void forage(void) {
     if (lk == LK_TOWN || lk == LK_DUNG) { msg("Здесь нечего собирать."); return; }
     if (danger_near()) { msg("Не с врагами рядом!"); return; }
     int t = ow.t[owy()][owx()], was = lk;
     msg("Вы обыскиваете местность...");
-    advance(20, 0); if (dead || lk != was) return;
+    advance(20); if (dead || lk != was) return;
     int ch = 30 + P.sk[SK_SURV] * 8 + (has(TR_HERB) ? 15 : 0) + ((t == T_FOREST || t == T_SWAMP) ? 15 : 0) - ((t == T_DESERT || t == T_SNOW || t == T_MOUNT) ? 20 : 0);
     if (pct(ch)) {
         int r = rnd(10);
@@ -1229,13 +1611,13 @@ static void ability(void) {
     if (P.mp < AB[a].cost) { msg("Не хватает маны."); return; }
     int mg = md(P.st[ST_INT]) + P.sk[SK_MAGIC];
     Ent *t;
-    if (P.sk[SK_MAGIC] == 0 && pct(10)) { P.mp -= AB[a].cost; msg("Заклинание рассеивается."); advance(1, 0); return; }
+    if (P.sk[SK_MAGIC] == 0 && pct(10)) { P.mp -= AB[a].cost; msg("Заклинание рассеивается."); advance(1); return; }
     switch (a) {
     case A_FIRE:
         if (!(t = nearest_hostile(7))) { msg("Нет цели в поле зрения."); return; }
-        { int d = dice(2, 6) + mg; P.mp -= AB[a].cost; msg("Огонь обжигает: %s, урон %d!", t->name, d); prac(SK_MAGIC); dmg_ent(t, d); } break;
+        { int d = imax(1, dice(2, 6) + mg); P.mp -= AB[a].cost; msg("Огонь обжигает: %s, урон %d!", t->name, d); prac(SK_MAGIC); dmg_ent(t, d); } break;
     case A_HEAL:
-        { int h = dice(2, 6) + md(P.st[ST_WIS]) + P.sk[SK_MAGIC]; P.mp -= AB[a].cost; P.hp = imin(P.mhp, P.hp + h); msg("Теплый свет лечит %d здоровья.", h); prac(SK_MAGIC); } break;
+        { int h = imax(1, dice(2, 6) + md(P.st[ST_WIS]) + P.sk[SK_MAGIC]); P.mp -= AB[a].cost; P.hp = imin(P.mhp, P.hp + h); msg("Теплый свет лечит %d здоровья.", h); prac(SK_MAGIC); } break;
     case A_SHADOW:
         if (lk == LK_OW) { msg("Не на карте мира."); return; }
         { int ok = 0; for (int k2 = 0; k2 < 80 && !ok; k2++) { int x = P.x + range(-5, 5), y = P.y + range(-5, 5);
@@ -1244,13 +1626,32 @@ static void ability(void) {
     case A_BERSERK: P.mp -= AB[a].cost; P.berserk = 25; msg("Ярость пылает в ваших венах!"); break;
     case A_NOVA:
         { int n = 0; P.mp -= AB[a].cost;
-          for (int j = 0; j < MAXE; j++) if (E[j].alive && E[j].hostile && cheb(E[j].x, E[j].y, P.x, P.y) <= 1) { n++; dmg_ent(&E[j], dice(1, 8) + mg); }
+          for (int j = 0; j < MAXE; j++) if (E[j].alive && E[j].hostile && cheb(E[j].x, E[j].y, P.x, P.y) <= 1) { n++; dmg_ent(&E[j], imax(1, dice(1, 8) + mg)); }
           msg(n ? "Мороз взрывается вокруг вас!" : "Мороз расцветает безвредно."); prac(SK_MAGIC); } break;
     case A_DRAIN:
         if (!(t = nearest_hostile(5))) { msg("Нет цели в поле зрения."); return; }
-        { int d = dice(1, 8) + mg; P.mp -= AB[a].cost; P.hp = imin(P.mhp, P.hp + d / 2); msg("Вы похищаете %d жизни: %s.", d, t->name); prac(SK_MAGIC); dmg_ent(t, d); } break;
+        { int d = imax(1, dice(1, 8) + mg), healing = imax(1, d / 2); P.mp -= AB[a].cost; P.hp = imin(P.mhp, P.hp + healing); msg("Вы похищаете %d жизни: %s.", d, t->name); prac(SK_MAGIC); dmg_ent(t, d); } break;
+    case A_WARD:
+        P.mp -= AB[a].cost; P.ward = 15; msg("Предки окружают вас невидимым щитом."); prac(SK_MAGIC); break;
+    case A_FEAR: {
+        int n = 0; P.mp -= AB[a].cost;
+        for (int j = 0; j < MAXE; j++) if (E[j].alive && E[j].hostile && cur->vis[E[j].y][E[j].x] && cheb(E[j].x, E[j].y, P.x, P.y) <= 4) {
+            int dx = sgn(E[j].x - P.x), dy = sgn(E[j].y - P.y);
+            if (free_mon(E[j].x + dx, E[j].y + dy)) { E[j].x += dx; E[j].y += dy; n++; }
+            E[j].awake = 0;
+        }
+        msg(n ? "Враги отступают от вашей воли!" : "Ваш страх падает на пустоту."); prac(SK_MAGIC); break;
     }
-    advance(lk == LK_OW ? 10 : 1, 0);
+    case A_MEND: {
+        int h = imax(1, dice(2, 6) + md(P.st[ST_WIS]) + P.sk[SK_MAGIC]), cured = 0;
+        P.mp -= AB[a].cost; P.hp = imin(P.mhp, P.hp + h);
+        for (int j = 0; j < ND; j++) if (P.dis[j] > 0) { P.dis[j] = 0; cured = j + 1; break; }
+        if (cured) msg("Руна даёт %d здоровья и снимает недуг: %s.", h, DIS[cured - 1].n);
+        else msg("Исцеляющая руна даёт %d здоровья.", h);
+        prac(SK_MAGIC); break;
+    }
+    }
+    advance(lk == LK_OW ? 10 : 1);
 }
 static void fire_arrow(void) {
     if (!P.arrow) { msg("Нет стрел."); return; }
@@ -1261,7 +1662,7 @@ static void fire_arrow(void) {
         int d = dice(1, 6) + P.sk[SK_ARCH] / 2 + md(P.st[ST_DEX]) / 2 + 1; if (d < 1) d = 1;
         msg("Ваша стрела попадает: %s, урон %d.", t->name, d); prac(SK_ARCH); dmg_ent(t, d);
     } else msg("Ваша стрела не попадает: %s.", t->name);
-    advance(1, 0);
+    advance(1);
 }
 static void use_menu(void) {
     int k = prompt("Использовать: 1) зелье  2) бинт  3) трава  4) стрелы (2 дерева)");
@@ -1281,7 +1682,7 @@ static void use_menu(void) {
         if (P.wood < 2) { msg("Нужно 2 дерева."); return; }
         P.wood -= 2; int a = 4 + P.sk[SK_CRAFT] * 2 + rnd(3); P.arrow += a; msg("Вы делаете %d стрел.", a); prac(SK_CRAFT);
     } else return;
-    advance(lk == LK_OW ? 10 : 1, 0);
+    advance(lk == LK_OW ? 10 : 1);
 }
 static void inventory_screen(void) {
     page();
@@ -1335,76 +1736,173 @@ static void talk_screen(void) {
     page(); printf("\033[1m%s\033[0m, %s. У вас %d золота.\n\n", dialogue_ent->name, ROLEN[dialogue_ent->role], P.gold);
     switch (dialogue_ent->role) {
         case R_MERCH:
-            printf("  1) Припас %dз   2) Фляга %dз   3) Целебное зелье %dз\n  4) 10 стрел %dз   5) Бинт %dз   6) Продать самоцветы (%dз/шт.)   0) Уйти\n",
-                   price(10), price(4), price(30), price(15), price(8), 25 + P.sk[SK_SPEECH] * 3); break;
+            printf("  1) Припас %dз   2) Фляга %dз   3) Зелье %dз\n  4) 10 стрел %dз   5) Бинт %dз   6) Продать самоцветы\n  7) Дерево %dз   8) Трава %dз   0) Уйти\n",
+                   price(10), price(4), price(30), price(15), price(8), price(8), price(6)); break;
         case R_HEAL:
-            printf("  1) Вылечить все раны (%dз)   2) Излечить все недуги (%dз)   0) Уйти\n", price(12), price(35)); break;
+            printf("  1) Вылечить раны (%dз)   2) Излечить недуги (%dз)\n  3) Забота о долгожительстве (%dз)   0) Уйти\n", price(12), price(35), price(50)); break;
         case R_INN:
-            printf("  1) Еда и вода (%dз)   2) Ночлег (%dз)   3) Слухи   0) Уйти\n", price(8), price(10)); break;
+            printf("  1) Еда и вода (%dз)   2) Короткая передышка (%dз)   3) Слухи   0) Уйти\n", price(8), price(10)); break;
         case R_ELDER:
-            printf("  1) Что тревожит землю?   2) Слухи о руинах   0) Уйти\n"); break;
+            printf("  1) Что тревожит землю?   2) Слухи о руинах   3) Совет о жизни   0) Уйти\n"); break;
+        case R_SMITH:
+            printf("  1) Улучшить снаряжение (%dз)   2) Сделать стрелы: 2 дерева + %dз   0) Уйти\n", price(30), price(5)); break;
+        case R_CHILD:
+            printf("  1) Как учиться быстрее?   2) Что ты знаешь о мире?   0) Уйти\n"); break;
+        case R_GUARD:
+            printf("  1) Куда идти?   2) Слухи о руинах   0) Уйти\n"); break;
         default: break;
     }
     if (dialogue_detail[0]) printf("\n  %s\n\n  [любая клавиша]\n", dialogue_detail);
     fflush(stdout);
 }
+static void talk_show_detail(void) {
+    if (!dialogue_detail[0]) return;
+    talk_screen(); wait_key(); dialogue_detail[0] = 0;
+}
 static void talk(Ent *e) {
     dialogue_ent = e; dialogue_detail[0] = 0; screen_redraw = talk_screen;
     for (;;) {
-        talk_screen(); int k;
+        talk_screen(); int k = wait_key();
+        if (g_quit || k == '0' || k == 27 || !k) { screen_redraw = draw; return; }
         switch (e->role) {
-        case R_MERCH:
-            k = wait_key(); if (g_quit || k == '0' || k == 27 || !k) { screen_redraw = draw; return; }
-            { int cost = 0; if (k == '1') cost = price(10); else if (k == '2') cost = price(4); else if (k == '3') cost = price(30);
-              else if (k == '4') cost = price(15); else if (k == '5') cost = price(8);
-              if (k == '6') { if (P.gem) { P.gold += (25 + P.sk[SK_SPEECH] * 3) * P.gem; P.gem = 0; prac(SK_SPEECH); } }
-              else if (cost && P.gold >= cost) { P.gold -= cost; if (k == '1') P.ration++; if (k == '2') P.flask++; if (k == '3') P.potion++; if (k == '4') P.arrow += 10; if (k == '5') P.bandage++; } }
+        case R_MERCH: {
+            int cost = 0;
+            if (k == '1') cost = price(10); else if (k == '2') cost = price(4);
+            else if (k == '3') cost = price(30); else if (k == '4') cost = price(15);
+            else if (k == '5') cost = price(8); else if (k == '7') cost = price(8);
+            else if (k == '8') cost = price(6);
+            if (k == '6') {
+                if (P.gem) { P.gold += (25 + P.sk[SK_SPEECH] * 3) * P.gem; P.gem = 0; prac(SK_SPEECH); }
+                else snprintf(dialogue_detail, sizeof dialogue_detail, "У вас нет самоцветов для продажи.");
+            } else if (cost) {
+                if (P.gold < cost) snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+                else {
+                    P.gold -= cost;
+                    if (k == '1') P.ration++; else if (k == '2') P.flask++;
+                    else if (k == '3') P.potion++; else if (k == '4') P.arrow += 10;
+                    else if (k == '5') P.bandage++; else if (k == '7') P.wood++;
+                    else if (k == '8') P.herb++;
+                }
+            }
             break;
+        }
         case R_HEAL:
-            k = wait_key(); if (g_quit || k == '0' || k == 27 || !k) { screen_redraw = draw; return; }
-            if (k == '1' && P.gold >= price(12)) { P.gold -= price(12); P.hp = P.mhp; }
-            if (k == '2' && P.gold >= price(35)) { P.gold -= price(35); for (int i = 0; i < ND; i++) P.dis[i] = 0; }
+            if (k == '1') {
+                if (P.gold >= price(12)) { P.gold -= price(12); P.hp = P.mhp; }
+                else snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+            } else if (k == '2') {
+                if (P.gold >= price(35)) { P.gold -= price(35); for (int i = 0; i < ND; i++) P.dis[i] = 0; }
+                else snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+            } else if (k == '3') {
+                if (P.gold >= price(50)) {
+                    P.gold -= price(50); change_lifespan(3, "забота лекаря");
+                    snprintf(dialogue_detail, sizeof dialogue_detail, "Лекарь заботливо следит за вашим здоровьем. Судьба стала немного благосклоннее.");
+                } else snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+            }
             break;
         case R_INN:
-            k = wait_key(); if (g_quit || k == '0' || k == 27 || !k) { screen_redraw = draw; return; }
             if (k == '1' && P.gold >= price(8)) { P.gold -= price(8); P.food = FOODMAX; P.water = WATERMAX; }
-            if (k == '2' && P.gold >= price(10)) { P.gold -= price(10); advance(480, 1); P.hp = P.mhp; P.mp = P.mmp; if (dead) { screen_redraw = draw; return; } }
-            if (k == '3') { rumor(); talk_screen(); wait_key(); dialogue_detail[0] = 0; }
+            else if (k == '1') snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+            else if (k == '2' && P.gold >= price(10)) {
+                P.gold -= price(10); P.energy = imin(ENMAX, P.energy + 350); advance(1);
+                snprintf(dialogue_detail, sizeof dialogue_detail, "Вы просто передохнули у очага. Время идёт обычным ходом.");
+            } else if (k == '2') snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+            else if (k == '3') rumor();
             break;
         case R_ELDER:
-            k = wait_key(); if (g_quit || k == '0' || k == 27 || !k) { screen_redraw = draw; return; }
             if (k == '1') {
                 if (lair_i >= 0) {
                     Site *l = &sites[lair_i]; int dx = l->x - owx(), dy = l->y - owy(); quest = 1; l->known = 1;
                     snprintf(dialogue_detail, sizeof dialogue_detail, "\"Ужас, %s, гнездится здесь: %s.\n  Отсюда: %d лиг, %s. Убейте его, и королевство воспоет ваше имя.\"", MI[l->bosstype].n, l->name, imax(abs(dx), abs(dy)), compass(dx, dy));
                 } else snprintf(dialogue_detail, sizeof dialogue_detail, "\"Пока я не знаю, где прячется зло.\"");
-                talk_screen(); wait_key(); dialogue_detail[0] = 0;
+            } else if (k == '2') rumor();
+            else if (k == '3') {
+                if (P.age < CHILDHOOD_AGE) {
+                    int s = rnd(NSK); if (P.sk[s] < 8) P.sk[s]++;
+                    snprintf(dialogue_detail, sizeof dialogue_detail, "\"Не бойся учиться. Даже один год в детстве может изменить ваш путь.\"\n  Навык «%s» повышен.", SKN[s]);
+                } else snprintf(dialogue_detail, sizeof dialogue_detail, "\"Жизнь не измеряется только годами. Выбирайте то, что останется после них.\"");
             }
-            if (k == '2') { rumor(); talk_screen(); wait_key(); dialogue_detail[0] = 0; }
+            break;
+        case R_SMITH:
+            if (k == '1') {
+                int can_weapon = P.wpn < NWP - 1, can_armor = P.arm < NARM - 1;
+                if (!can_weapon && !can_armor) snprintf(dialogue_detail, sizeof dialogue_detail, "Моё лучшее снаряжение уже с вами.");
+                else if (P.gold < price(30)) snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+                else {
+                    P.gold -= price(30);
+                    if (can_weapon) { P.wpn++; snprintf(dialogue_detail, sizeof dialogue_detail, "Кузнец улучшает оружие: %s.", WP[P.wpn].n); }
+                    else { P.arm++; snprintf(dialogue_detail, sizeof dialogue_detail, "Кузнец улучшает броню: %s.", ARM[P.arm].n); }
+                    prac(SK_CRAFT);
+                }
+            } else if (k == '2') {
+                if (P.wood < 2) snprintf(dialogue_detail, sizeof dialogue_detail, "Нужно два дерева.");
+                else if (P.gold < price(5)) snprintf(dialogue_detail, sizeof dialogue_detail, "Не хватает золота.");
+                else { P.wood -= 2; P.gold -= price(5); P.arrow += 6 + P.sk[SK_CRAFT] * 2; prac(SK_CRAFT); snprintf(dialogue_detail, sizeof dialogue_detail, "Кузнец делает для вас стрелы."); }
+            }
+            break;
+        case R_CHILD:
+            if (k == '1') {
+                if (P.age < CHILDHOOD_AGE) {
+                    int s = rnd(NSK); if (P.sk[s] < 8) P.sk[s]++;
+                    snprintf(dialogue_detail, sizeof dialogue_detail, "\"Смотри, слушай и пробуй! Вот что я знаю: навык «%s» стал лучше.\"", SKN[s]);
+                } else snprintf(dialogue_detail, sizeof dialogue_detail, "\"Ты уже взрослый. Но учиться никогда не поздно.\"");
+            } else if (k == '2') {
+                static const char *tips[] = {
+                    "\"Деревья в городе не закрывают дорогу. Ищи дверь дома.\"",
+                    "\"Один час игры — это целый год. Не торопись без еды и воды.\"",
+                    "\"Спроси стража, где ближайшие руины.\"",
+                    "\"Точный срок жизни никто не знает. Даже я.\""
+                };
+                snprintf(dialogue_detail, sizeof dialogue_detail, "%s", tips[rnd(4)]);
+            }
+            break;
+        case R_GUARD:
+            if (k == '1') {
+                if (lair_i >= 0) {
+                    Site *l = &sites[lair_i]; int dx = l->x - owx(), dy = l->y - owy();
+                    snprintf(dialogue_detail, sizeof dialogue_detail, "\"Логово зла находится %s, примерно %d лиг.\"", compass(dx, dy), imax(abs(dx), abs(dy)));
+                } else snprintf(dialogue_detail, sizeof dialogue_detail, "\"Иди по дороге и присматривайся к карте.\"");
+            } else if (k == '2') rumor();
             break;
         case R_KIN:
-            if (!kin_done) {
+            if (kin_idx >= 0 && !kin_done) {
                 Kin *kk = &fam[kin_idx]; kin_done = 1;
-                int s = rnd(6); P.st[s]++; int sk = rnd(NSK); P.sk[sk]++; P.gold += 40; P.hp = P.mhp;
+                int s = rnd(6); P.st[s]++; int sk = rnd(NSK); if (P.sk[sk] < 8) P.sk[sk]++; P.gold += 40; P.hp = P.mhp;
                 snprintf(dialogue_detail, sizeof dialogue_detail, "%s %s смотрит на вас и бросается в объятья.\n  \"%s\"\n\n  Вы снова вместе! +40 золота, полное лечение, +1 %s, +1 %s.", kk->rel, kk->name,
                          kk->fate == 4 ? "Мы думали, вы пропали навсегда! Я не переставал искать!" : "Я слышал, вы странствуете. Возьмите это и берегите себя.", STN[s], SKN[sk]);
             } else snprintf(dialogue_detail, sizeof dialogue_detail, "\"Пусть удача будет с вами, родной.\"");
-            talk_screen(); wait_key(); screen_redraw = draw; return;
+            talk_show_detail(); screen_redraw = draw; return;
         default: {
-            static const char *l[] = {"Серая Чума забрала половину моей улицы.","Не ходите ночью. Волки, и кое-что похуже.","Драконы? Бабьи сказки. В основном.","Наполняйте фляги у каждого колодца.","В холмах курганы, полные золота."};
-            char first[160]; snprintf(first, sizeof first, "\"%s\"", l[rnd(5)]); int extra = pct(30);
+            static const char *l[] = {
+                "Серая Чума забрала половину моей улицы.",
+                "Не ходите одни в лесу. Волки, и кое-что похуже.",
+                "Драконы? Бабьи сказки. В основном.",
+                "Наполняйте фляги у каждого колодца.",
+                "В холмах курганы, полные золота.",
+                "Если заблудились, вернитесь к городским воротам.",
+                "Хороший кузнец ценит не только металл, но и терпение.",
+                "Дети знают о дороге больше, чем взрослые думают.",
+                "Не забывайте про еду, воду и короткий отдых.",
+                "В старых руинах всегда есть что-то ценное."
+            };
+            char first[160]; snprintf(first, sizeof first, "\"%s\"", l[rnd(10)]); int extra = pct(30);
             if (extra) { rumor(); char second[512]; snprintf(second, sizeof second, "%s", dialogue_detail); snprintf(dialogue_detail, sizeof dialogue_detail, "%s\n\n  %.340s", first, second); }
             else snprintf(dialogue_detail, sizeof dialogue_detail, "%s", first);
-            talk_screen(); wait_key(); screen_redraw = draw; return;
+            talk_show_detail(); screen_redraw = draw; return;
         }
         }
+        talk_show_detail();
         if (dead || g_quit) { screen_redraw = draw; return; }
     }
 }
 static void talk_adj(void) {
-    for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
-        int i = ent_at(P.x + dx, P.y + dy);
-        if (i >= 0 && !E[i].hostile) { talk(&E[i]); return; }
+    /* Trees are transparent for conversation. Walls still block it, but a
+     * resident behind a tree or a short garden path can always be reached. */
+    for (int dy = -3; dy <= 3; dy++) for (int dx = -3; dx <= 3; dx++) {
+        int x = P.x + dx, y = P.y + dy;
+        if (x < 0 || y < 0 || x >= cur->w || y >= cur->h) continue;
+        int i = ent_at(x, y);
+        if (i >= 0 && !E[i].hostile && los(cur, P.x, P.y, x, y)) { talk(&E[i]); return; }
     }
     msg("Рядом не с кем поговорить.");
 }
@@ -1470,13 +1968,13 @@ void draw(void) {
     bar(b2, P.mp, P.mmp, 10); snprintf(pl[n++], 256, "\033[94mМП %d/%d %s\033[0m", P.mp, P.mmp, b2);
     snprintf(pl[n++], 256, "Еда:  %s", lvl3(P.food, 600, 300, 100, "сыт", "норма", "ГОЛОД", "ГОЛОД!"));
     snprintf(pl[n++], 256, "Вода: %s", lvl3(P.water, 450, 250, 80, "утолена", "норма", "ЖАЖДА", "ЖАЖДА!"));
-    snprintf(pl[n++], 256, "Сон:  %s", lvl3(P.energy, 600, 300, 100, "отдых", "норма", "УСТАЛ", "ИЗНУРЕН"));
+    snprintf(pl[n++], 256, "Силы: %s", lvl3(P.energy, 600, 300, 100, "отдых", "норма", "УСТАЛ", "ИЗНУРЕН"));
     snprintf(pl[n++], 256, "%s", WP[P.wpn].n);
     snprintf(pl[n++], 256, "Броня: %s +%d", ARM[P.arm].n, ARM[P.arm].v + has(TR_THICK));
     snprintf(pl[n++], 256, "Зол %d  Сам %d", P.gold, P.gem);
     snprintf(pl[n++], 256, "Па%d Фл%d Зе%d Би%d", P.ration, P.flask, P.potion, P.bandage);
     snprintf(pl[n++], 256, "Ст%d Др%d Тр%d", P.arrow, P.wood, P.herb);
-    snprintf(pl[n++], 256, "День %ld  %02d:%02d%s", ticks / 1440 + 1, (int)((ticks / 60) % 24), (int)(ticks % 60), is_night() ? " ночь" : "");
+    snprintf(pl[n++], 256, "Возраст %d лет  %s", P.age, age_stage());
     if (lk == LK_OW) snprintf(pl[n++], 256, "%s (%d,%d)", TI[ow.t[P.y][P.x]].name, P.x, P.y);
     else if (lk == LK_DUNG) snprintf(pl[n++], 256, "%s Э%d", sites[csite].name, cdepth);
     else if (lk == LK_TOWN) snprintf(pl[n++], 256, "Город: %s", sites[csite].name);
@@ -1486,6 +1984,7 @@ void draw(void) {
         snprintf(pl[n++], 256, "\033[95mX: %s %d\033[0m", compass(dx, dy), imax(abs(dx), abs(dy)));
     }
     if (P.berserk > 0 && n < map_h) snprintf(pl[n++], 256, "\033[91mЯРОСТЬ %d\033[0m", P.berserk);
+    if (P.ward > 0 && n < map_h) snprintf(pl[n++], 256, "\033[94mЩИТ %d\033[0m", P.ward);
     int nd = 0; for (int i = 0; i < ND; i++) if (P.dis[i] > 0) nd++;
     if (nd && n < map_h) {
         if (n + nd > map_h) snprintf(pl[n++], 256, "\033[91mНедуги: %d (c)\033[0m", nd);
@@ -1514,7 +2013,15 @@ void draw(void) {
             if (mx == P.x && my == P.y) { ch = '@'; col = 97; }
             cell(ch, col);
         }
-        if (side) ap("\033[0m | %s", fit(r < n ? pl[r] : "", side, 1));
+        if (side) {
+            static const char *hint_lines[4] = {
+                "7-9/4-6/1-3: ход", "5: ждать  T: время",
+                "c: герой  v: вещи", "b: помощь  Esc: меню"
+            };
+            const char *panel = r < n ? pl[r] : "";
+            if (show_hints && map_h >= 8 && r >= map_h - 4) panel = hint_lines[r - (map_h - 4)];
+            ap("\033[0m | %s", fit(panel, side, 1));
+        }
         ap("\033[0m\033[K");
     }
     for (int i = 0; i < messages; i++) {
@@ -1526,6 +2033,16 @@ void draw(void) {
 }
 
 /* ================= INPUT HANDLING ================= */
+static void shrine(void) {
+    switch (rnd(6)) {
+        case 0: P.hp = P.mhp; P.mp = P.mmp; msg("Алтарь наполняет вас силой."); break;
+        case 1: { int k = rnd(NSK); if (P.sk[k] < 8) P.sk[k]++; msg("Алтарь оставляет в вас урок: %s +1.", SKN[k]); break; }
+        case 2: P.gold += 25; P.ration++; msg("Алтарь одаривает путника золотом и припасами."); break;
+        case 3: change_lifespan(4, "алтарь дарит надежду"); break;
+        case 4: change_lifespan(-3, "алтарь требует жертвы"); break;
+        default: msg("Алтарь молчит. Вы просто стоите в его свете."); break;
+    }
+}
 static void mv(int dx, int dy) {
     if (P.dis[D_MOON] && pct(20)) { dx = range(-1, 1); dy = range(-1, 1); msg("Вы спотыкаетесь."); }
     int nx = P.x + dx, ny = P.y + dy; Map *m = cur;
@@ -1535,21 +2052,22 @@ static void mv(int dx, int dy) {
     }
     int i = ent_at(nx, ny);
     if (i >= 0) {
-        if (E[i].hostile) { player_attack(&E[i]); advance(1, 0); }
+        if (E[i].hostile) { player_attack(&E[i]); advance(1); }
         else talk(&E[i]);
         return;
     }
     int t = m->t[ny][nx];
     if (!TI[t].pass) { msg(t == T_WATER ? "Глубокая вода преграждает путь." : "Путь прегражден: %s.", TI[t].name); return; }
+    if (t == T_SHRINE) { m->t[ny][nx] = T_GRASS; shrine(); }
     P.x = nx; P.y = ny;
     if (lk == LK_OW) {
         if (t == T_MOUNT) { P.energy = imax(0, P.energy - 15); }
         if (t == T_SWAMP && pct(4 * (1 + has(TR_SICK) * 2))) infect(D_FEVER);
         int s = sg[ny][nx]; if (s) { sites[s - 1].known = 1; msg("Вы дошли: %s. Нажмите r, чтобы войти.", sites[s - 1].name); }
-        advance(TI[t].cost, 0);
+        advance(TI[t].cost);
     } else {
         if (t == T_CHEST) { loot_chest(); m->t[ny][nx] = T_FLOOR; }
-        advance(1, 0);
+        advance(1);
     }
 }
 static void stairs(int down) {
@@ -1578,9 +2096,13 @@ static void help_screen(void) {
            "  Действия: левая рука\n"
            "  q пить | w вверх | e есть | r войти/вниз\n"
            "  t говорить | a способность | s ждать | d войти\n"
-           "  f стрела | g собирать | z отдых | x предметы\n"
-           "  c персонаж | v инвентарь | b помощь | Esc меню | Q выход\n\n"
+           "  f стрела | g собирать | z короткий отдых | x предметы\n"
+           "  T время/учёба | c персонаж | v инвентарь\n"
+           "  b помощь | Esc меню | Q выход\n\n"
            "  Старые псевдонимы: . ждать, >/< лестницы, U предметы, i вещи, ? помощь.\n"
+           "  T: один час = один год. В детстве доступно обучение; в любом\n"
+           "  возрасте время можно пропустить. Еда, вода и болезни остаются.\n"
+           "  Подсказки панели можно отключить в настройках.\n"
            "  В меню: стрелки или w/s - выбор, Enter - подтвердить; 1-4 - пункты.\n\n"
            "  Найдите старейшину и победите босса в логове X.\n"
            "  [любая клавиша / Esc - назад]\n");
@@ -1641,7 +2163,7 @@ static void menu_screen(void) {
     }
     ui_center(row++, 0, "\033[1;93m", "R U N E W A S T E");
     { char ver[32]; snprintf(ver, sizeof ver, "v%s", GAME_VERSION); ui_center(row++, 0, "\033[90m", ver); }
-    ui_center(row++, 0, "\033[36m", menu_paused ? "Пауза - мир подождет." : "Падшие королевства. Серая чума. Спящие драконы.");
+    ui_center(row++, 0, "\033[36m", menu_paused ? "Пауза - мир подождет." : "Падшие королевства. Серая чума. Древнее зло.");
     if (term_rows >= 26) row++;
     const char *labels[] = {menu_paused ? "Продолжить" : "Новая игра", "Настройки", "Управление", "Выход"};
     for (int i = 0; i < 4; i++) {
@@ -1656,22 +2178,23 @@ static void menu_screen(void) {
 }
 static void settings_screen(void) {
     page(); ui_frame();
-    int content = 11, row = (term_rows - content) / 2 + 1; if (row < 2) row = 2;
+    int content = 15, row = (term_rows - content) / 2 + 1; if (row < 2) row = 2;
     ui_center(row++, 0, "\033[1;93m", "[ /\\ ]  НАСТРОЙКИ  [ /\\ ]");
     row++;
-    ui_center(row++, 0, "\033[36m", "Язык интерфейса");
+    ui_center(row++, 0, "\033[36m", "Язык и интерфейс");
     row++;
-    char option[64]; snprintf(option, sizeof option, "%s 1. [x] %s %s", settings_sel == 0 ? ">" : " ", language_names[language], settings_sel == 0 ? "<" : " ");
-    ui_center_box(row++, 28, settings_sel == 0 ? "\033[1;97;44m" : "\033[37m", option);
-    ui_center_box(row++, 28, settings_sel == 1 ? "\033[1;97;44m" : "\033[37m", settings_sel == 1 ? "> 2. Назад <" : "  2. Назад  ");
+    char option[96];
+    snprintf(option, sizeof option, "%s 1. Язык: %s %s", settings_sel == 0 ? ">" : " ", language_names[language], settings_sel == 0 ? "<" : " ");
+    ui_center_box(row++, 42, settings_sel == 0 ? "\033[1;97;44m" : "\033[37m", option);
+    snprintf(option, sizeof option, "%s 2. Подсказки панели: %s %s", settings_sel == 1 ? ">" : " ", show_hints ? "включены" : "выключены", settings_sel == 1 ? "<" : " ");
+    ui_center_box(row++, 42, settings_sel == 1 ? "\033[1;97;44m" : "\033[37m", option);
+    ui_center_box(row++, 42, settings_sel == 2 ? "\033[1;97;44m" : "\033[37m", settings_sel == 2 ? "> 3. Назад <" : "  3. Назад  ");
     row++;
-    ui_center(row++, 0, "\033[90m", "Пока доступен только русский язык.");
+    ui_center(row++, 0, "\033[90m", "Подсказки можно скрыть, не теряя управление.");
     if (settings_status) {
-        char status[128]; snprintf(status, sizeof status, settings_status > 0 ? "Язык сохранен: %s." : "Не удалось сохранить; язык: %s.", language_names[language]);
-        ui_center(row++, 0, settings_status > 0 ? "\033[92m" : "\033[91m", status);
-    }
-    else row++;
-    if (term_rows >= 18) ui_center(row, 0, "\033[90m", "Enter: применить/сохранить   Esc / 0: назад");
+        ui_center(row++, 0, settings_status > 0 ? "\033[92m" : "\033[91m", settings_status > 0 ? "Настройки сохранены." : "Не удалось сохранить настройки.");
+    } else row++;
+    if (term_rows >= 18) ui_center(row, 0, "\033[90m", "Enter: применить   Esc / 0: назад");
     fflush(stdout);
 }
 static void settings_menu(void) {
@@ -1680,12 +2203,15 @@ static void settings_menu(void) {
         int k = wait_key(); if (g_quit) break;
         if (k == 27 || k == '0') break;
         if (k == '1') { settings_sel = 0; language = LANG_RU; settings_status = save_settings() ? 1 : -1; }
-        else if (k == '2') break;
-        else if (k == KEY_UP || k == 'k' || k == 'w' || k == '8') settings_sel = (settings_sel + 1) % 2;
-        else if (k == KEY_DOWN || k == 'j' || k == 's') settings_sel = (settings_sel + 1) % 2;
+        else if (k == '2') { settings_sel = 1; show_hints = !show_hints; settings_status = save_settings() ? 1 : -1; }
+        else if (k == '3') break;
+        else if (k == KEY_UP || k == 'k' || k == 'w' || k == '8') settings_sel = (settings_sel + 2) % 3;
+        else if (k == KEY_DOWN || k == 'j' || k == 's') settings_sel = (settings_sel + 1) % 3;
         else if (k == '\r' || k == '\n' || k == ' ') {
-            if (settings_sel == 1) break;
-            language = LANG_RU; settings_status = save_settings() ? 1 : -1;
+            if (settings_sel == 2) break;
+            if (settings_sel == 0) language = LANG_RU;
+            else show_hints = !show_hints;
+            settings_status = save_settings() ? 1 : -1;
         }
         settings_screen();
     }
@@ -1718,16 +2244,17 @@ static void handle(int k) {
     case '8': case KEY_UP: mv(0, -1); break;
     case '9': case KEY_PGUP: mv(1, -1); break;
     case '4': case KEY_LEFT: mv(-1, 0); break;
-    case '5': case KEY_KP5: advance(lk == LK_OW ? 10 : 1, 0); break; /* wait */
+    case '5': case KEY_KP5: advance(lk == LK_OW ? 10 : 1); break; /* wait */
     case '6': case KEY_RIGHT: mv(1, 0); break;
     case '1': case KEY_END: mv(-1, 1); break;
     case '2': case KEY_DOWN: mv(0, 1); break;
     case '3': case KEY_PGDN: mv(1, 1); break;
     /* Everything else is reachable with the left hand. Old punctuation,
      * U and i remain as aliases for players upgrading from the old build. */
-    case 's': case '.': case KEY_DEL: advance(lk == LK_OW ? 10 : 1, 0); break; /* wait */
+    case 's': case '.': case KEY_DEL: advance(lk == LK_OW ? 10 : 1); break; /* wait */
     case 'z': rest(); break; case 'e': eat(); break; case 'q': drink(); break;
     case 'a': ability(); break; case 'f': fire_arrow(); break; case 'g': forage(); break;
+    case 'T': time_menu(); break; /* accelerate childhood time / learn */
     case 'x': case 'U': use_menu(); break; case 't': talk_adj(); break;
     case 'r': case 'd': case '>': case '\r': case '\n': stairs(1); break; /* enter / down */
     case 'w': case '<': stairs(0); break;                                  /* up */
@@ -1746,7 +2273,7 @@ static void ending_screen(void) {
     if (victory) printf("\033[1;93m*** ПОБЕДА ***\033[0m\n\n  %s уничтожает великое зло королевства.\n", P.name);
     else if (dead) printf("\033[1;91m*** ВЫ ПОГИБЛИ ***\033[0m\n\n  %s, %s, %s. Причина: %s.\n", P.name, RACE[P.race].n, ORG[P.origin].n, cause);
     else printf("\n  %s покидает дорогу. Пустоши ничего не помнят.\n", P.name);
-    printf("\n  Вы прожили дней: %ld. Уровень: %d. Побеждено врагов: %d.\n", ticks / 1440 + 1, P.lvl, kills);
+    printf("\n  Прожито лет: %d. Уровень: %d. Побеждено врагов: %d.\n", P.age, P.lvl, kills);
     if (dead && nfam) printf("  Где-то ваша семья так и не узнает, что с вами случилось.\n");
     printf("\n  [любая клавиша]\n"); fflush(stdout);
 }
@@ -1765,7 +2292,7 @@ int main(int argc, char **argv) {
             else if (k == '\r' || k == '\n') break;
         } }
     gen_world();
-    P.x = sites[0].x; P.y = sites[0].y; cur = &ow; lk = LK_OW; ticks = 8 * 60;
+    P.x = sites[0].x; P.y = sites[0].y; cur = &ow; lk = LK_OW; ticks = 0;
     msg("Вы перед %s. b - помощь, r - войти, 7-9/4-6/1-3 - движение.", sites[0].name);
     msg("Найдите старейшину: он знает о зле, терзающем землю.");
     screen_redraw = draw;
